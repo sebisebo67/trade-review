@@ -1,8 +1,8 @@
 // Offline cache for the app shell. Bump VERSION on every release.
-const VERSION = 'tr-v2';
+const VERSION = 'tr-v3';
 const ASSETS = [
   './', './index.html', './styles.css', './manifest.webmanifest',
-  './js/app.js', './js/core.js', './js/store.js', './js/charts.js', './js/replay.js',
+  './js/app.js', './js/core.js', './js/store.js', './js/charts.js', './js/replay.js', './js/sync.js', './js/firebase-config.js', './vendor/firebase.mjs',
   './vendor/lightweight-charts.mjs',
   './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png',
 ];

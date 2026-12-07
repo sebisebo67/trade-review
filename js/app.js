@@ -2,6 +2,7 @@ import * as C from './core.js';
 import * as S from './store.js';
 import { lineChart } from './charts.js';
 import { mountReplay, prefetchAll, getKeys, setKeys } from './replay.js';
+import * as Sync from './sync.js';
 
 // ---------- State ----------
 
@@ -22,9 +23,58 @@ async function load() {
   recompute();
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 }
+let syncReady = false;
+let dirtyBeforeSync = false;
 async function save() {
   recompute();
   await S.set('state', state);
+  if (Sync.getUser()) {
+    if (!syncReady) dirtyBeforeSync = true;
+    else Sync.push(state).catch((e) => console.warn('sync push failed', e));
+  }
+}
+
+// Data arriving from the cloud (another device, or the first sync on this one).
+async function onRemote(remote) {
+  if (!syncReady) {
+    // First sync on this device: merge what's here with what's in the cloud.
+    syncReady = true;
+    const fills = new Map(remote.fills.map((f) => [f.key, f]));
+    for (const f of state.fills) if (!fills.has(f.key)) fills.set(f.key, f);
+    const manual = new Map(remote.manual.map((m) => [m.id, m]));
+    for (const m of state.manual) if (!manual.has(m.id)) manual.set(m.id, m);
+    const tags = { ...remote.tags };
+    for (const [id, t] of Object.entries(state.tags)) if (!tags[id] || dirtyBeforeSync) tags[id] = t;
+    state.fills = [...fills.values()];
+    state.manual = [...manual.values()];
+    state.tags = tags;
+    if (remote.settings && !dirtyBeforeSync) Object.assign(state.settings, remote.settings);
+    dirtyBeforeSync = false;
+    recompute();
+    await S.set('state', state);
+    await Sync.push(state, { removeMissing: false }).catch((e) => console.warn('sync push failed', e));
+  } else {
+    state.fills = remote.fills;
+    state.manual = remote.manual;
+    state.tags = remote.tags;
+    if (remote.settings) Object.assign(state.settings, remote.settings);
+    recompute();
+    await S.set('state', state);
+  }
+  // Re-render unless the person is typing in a form.
+  const a = document.activeElement;
+  if (!a || !['INPUT', 'TEXTAREA', 'SELECT'].includes(a.tagName)) route();
+}
+function onSyncStatus(st, detail) {
+  if (st !== 'on') syncReady = st === 'syncing' ? syncReady : false;
+  const el = document.getElementById('syncdot');
+  if (el) {
+    el.textContent = { on: '☁︎', syncing: '☁︎…', error: '☁︎!', signedout: '', off: '' }[st] || '';
+    el.title = st === 'error' ? detail || 'Sync error' : st === 'on' ? 'Synced' : st;
+    el.className = 'syncdot ' + st;
+  }
+  const box = document.getElementById('syncstate');
+  if (box) renderSyncCard();
 }
 function recompute() {
   trades = C.buildTrades(state.fills).concat(state.manual.map(C.manualToTrade));
@@ -349,6 +399,7 @@ function more() {
   setTitle('More');
   const standalone = window.navigator.standalone || matchMedia('(display-mode: standalone)').matches;
   html(`
+    <div class="card form" id="syncstate"></div>
     <div class="list">
       <a class="item" href="#import"><div><b>Import trades (CSV)</b><div class="meta">TradingView Paper · TradeZero · Cobra · other</div></div><span>›</span></a>
       <a class="item" href="#add"><div><b>Add a trade by hand</b></div><span>›</span></a>
@@ -356,7 +407,7 @@ function more() {
     <div class="spacer"></div>
     <div class="card">
       <h2>Backup</h2>
-      <p class="small muted">Your trades are stored only on this device. Save a backup file to iCloud Drive or Files now and then, and use it to move your journal to another device.</p>
+      <p class="small muted">Your trades are stored on this device${Sync.getUser() ? ' and in your cloud sync' : ''}. Save a backup file to iCloud Drive or Files now and then, and use it to move your journal to another device.</p>
       <div class="row" style="flex-wrap:wrap"><button id="backup">Save backup</button><label class="btn secondary">Restore backup<input type="file" id="restore" accept=".json,application/json" hidden></label></div>
       <div class="small muted" id="bmsg"></div>
     </div>
@@ -379,7 +430,7 @@ function more() {
     ${standalone ? '' : `<div class="card"><h2>Install on iPhone / iPad</h2><p class="small">In Safari, tap the Share button, then <b>Add to Home Screen</b>. The app then opens full screen and works without internet.</p></div>`}
     <div class="card">
       <h2>Data</h2>
-      <p class="small muted">${state.fills.length} imported fills · ${state.manual.length} manual trades · ${trades.length} trades in total.</p>
+      <p class="small muted">${Sync.getUser() ? 'Cloud sync is on, so this also deletes the data on your other devices. ' : ''}${state.fills.length} imported fills · ${state.manual.length} manual trades · ${trades.length} trades in total.</p>
       <button class="danger" id="wipe">Delete all data on this device</button>
     </div>
     <p class="small muted" style="text-align:center">Trade Review · works offline</p>
@@ -407,6 +458,7 @@ function more() {
       document.getElementById('bmsg').textContent = 'Backup restored.';
     } catch (err) { document.getElementById('bmsg').textContent = 'Could not restore: ' + err.message; }
   };
+  renderSyncCard();
   getKeys().then((k) => { if (k) { document.getElementById('akid').value = k.id; document.getElementById('aksec').value = k.secret; } });
   document.getElementById('tz').value = state.settings.tz || 'ET';
   const kmsg = document.getElementById('kmsg');
@@ -474,7 +526,7 @@ function importView() {
 }
 
 function showMapping(box, parsed, fileName) {
-  const sig = parsed.headers.join('|').toLowerCase();
+  const sig = 'm' + Sync.h(parsed.headers.join('|').toLowerCase());
   const remembered = state.settings.mappings[sig];
   const mapping = remembered ? { ...remembered.mapping } : C.guessMapping(parsed.headers, parsed.rows[0]);
   let source = remembered ? remembered.source : C.guessSource(parsed.headers);
@@ -571,5 +623,61 @@ load().then(() => {
   document.getElementById('f-period').value = ui.period;
   document.getElementById('f-account').value = ui.account;
   route();
+  Sync.init({ remote: onRemote, statusCb: onSyncStatus });
 });
+
+// ---------- Cloud sync card (More) ----------
+
+function parseConfig(text) {
+  const body = text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1);
+  const cfg = {};
+  for (const m of body.matchAll(/["']?(\w+)["']?\s*:\s*["']([^"']*)["']/g)) cfg[m[1]] = m[2];
+  if (!cfg.apiKey || !cfg.projectId || !cfg.appId) throw new Error('That doesn’t look like a Firebase config (apiKey, projectId and appId are needed).');
+  return cfg;
+}
+
+async function renderSyncCard() {
+  const box = document.getElementById('syncstate');
+  if (!box) return;
+  const st = Sync.getStatus();
+  const u = Sync.getUser();
+  const cfg = await Sync.getConfig();
+  let body = '<h2>Cloud sync</h2>';
+  if (!cfg) {
+    body += `<p class="small muted">Sync your trades between your computer, iPhone and iPad through your own free Firebase project. Follow the setup steps, then paste the web app config here.</p>
+      <label>Firebase config<textarea id="cfg" placeholder="const firebaseConfig = { apiKey: ... }"></textarea></label>
+      <button id="savecfg" class="secondary">Save config</button>`;
+  } else if (!u) {
+    body += `<p class="small muted">Sign in with the same email and password on every device. The first time, tap “Create account”.</p>
+      <label>Email<input id="em" type="email" autocomplete="username" autocapitalize="off"></label>
+      <label>Password<input id="pw" type="password" autocomplete="current-password"></label>
+      <div class="row" style="flex-wrap:wrap"><button id="si">Sign in</button><button id="su" class="secondary">Create account</button><button id="rp" class="secondary">Forgot password</button></div>
+      ${Sync.builtInConfig() ? '' : '<button id="clrcfg" class="danger">Remove Firebase config</button>'}`;
+  } else {
+    body += `<p><b>${st === 'on' ? 'Synced' : st === 'syncing' ? 'Syncing…' : st === 'error' ? 'Sync problem' : st}</b> · signed in as ${esc(u.email)}</p>
+      <p class="small muted">Imports, tags and notes made on any signed-in device show up on the others. Offline changes are sent when you’re back online.</p>
+      <button id="so" class="secondary">Sign out</button>`;
+  }
+  body += '<div class="small" id="smsg"></div>';
+  box.innerHTML = body;
+  const msg = (t, bad) => { const e = box.querySelector('#smsg'); e.className = 'small ' + (bad ? 'neg' : 'muted'); e.textContent = t; };
+  if (st === 'error') msg(document.getElementById('syncdot')?.title || 'Sync error', true);
+  const on = (id, fn) => { const e = box.querySelector('#' + id); if (e) e.onclick = async () => { try { await fn(); } catch (err) { msg(friendly(err), true); } }; };
+  on('savecfg', async () => { await Sync.setConfig(parseConfig(box.querySelector('#cfg').value)); location.reload(); });
+  on('clrcfg', async () => { await Sync.setConfig(null); location.reload(); });
+  const creds = () => [box.querySelector('#em').value.trim(), box.querySelector('#pw').value];
+  on('si', async () => { msg('Signing in…'); await Sync.signIn(...creds(), false); });
+  on('su', async () => { msg('Creating account…'); await Sync.signIn(...creds(), true); });
+  on('rp', async () => { await Sync.resetPassword(creds()[0]); msg('Password reset email sent.'); });
+  on('so', async () => { await Sync.signOutNow(); });
+}
+function friendly(e) {
+  const c = e.code || '';
+  if (c.includes('invalid-credential') || c.includes('wrong-password') || c.includes('user-not-found')) return 'Email or password is wrong.';
+  if (c.includes('email-already-in-use')) return 'That email already has an account. Tap Sign in instead.';
+  if (c.includes('weak-password')) return 'Use a password of at least 6 characters.';
+  if (c.includes('operation-not-allowed')) return 'Email/password sign-in isn’t enabled in Firebase yet (see setup step 3).';
+  if (c.includes('network')) return 'No connection. Try again when you’re online.';
+  return e.message || String(e);
+}
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});

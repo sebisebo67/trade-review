@@ -104,3 +104,5 @@ th { color: var(--ink-2); font-weight: 600; }
 .spacer { height: 10px; }
 .legend { display: flex; gap: 14px; font-size: 12px; color: var(--ink-2); flex-wrap: wrap; }
 .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 4px; vertical-align: -1px; }
+.syncdot { font-size: 14px; text-decoration: none; color: var(--ink-2); vertical-align: middle; }
+.syncdot.on { color: var(--pos); } .syncdot.error { color: var(--neg); }
