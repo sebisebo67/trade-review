@@ -197,7 +197,7 @@ function emptyState() {
   html(`<div class="empty-state">
     <p style="font-size:40px;margin:0">📈</p>
     <h3>No trades yet</h3>
-    <p>Import a CSV from TradingView Paper Trading, TradeZero or Cobra, or add a trade by hand.</p>
+    <p>Import your TradingView order history (CSV), or add a trade by hand.</p>
     <p><a class="btn" href="#import">Import trades</a> <a class="btn secondary" href="#add">Add a trade</a></p>
   </div>`);
 }
@@ -421,7 +421,7 @@ function more() {
   html(`
     <div class="card form" id="syncstate"></div>
     <div class="list">
-      <a class="item" href="#import"><div><b>Import trades (CSV)</b><div class="meta">TradingView Paper · TradeZero · Cobra · other</div></div><span>›</span></a>
+      <a class="item" href="#import"><div><b>Import trades (CSV)</b><div class="meta">TradingView · paper or live account</div></div><span>›</span></a>
       <a class="item" href="#add"><div><b>Add a trade by hand</b></div><span>›</span></a>
     </div>
     <div class="spacer"></div>
@@ -512,9 +512,7 @@ function importView() {
   html(`
     <div class="card">
       <h2>1. Export from your platform</h2>
-      <details><summary><b>TradingView Paper Trading</b></summary><p class="small">On a computer, open the Paper Trading panel under the chart, go to <b>Order History</b>, open the column settings and turn on all columns, then use the download icon (top-right of the table) and pick Order history.</p></details>
-      <details><summary><b>TradeZero</b></summary><p class="small">On the TradeZero website: My Account › Account Overview › Trades, choose the dates, Search, then Excel. If the file is .xlsx, open it in Numbers and Export To › CSV.</p></details>
-      <details><summary><b>Cobra Trading</b></summary><p class="small">On the Cobra client portal: Account › Activity, choose the dates, then Excel Export. Save it as CSV if needed. A DAS Trader “Trades” export also works.</p></details>
+      <details open><summary><b>TradingView (paper or live account)</b></summary><p class="small">On a computer, open the trading panel under the chart (Paper Trading or your connected broker), go to <b>Order History</b>, open the column settings and turn on all columns, then use the download icon (top-right of the table) and pick Order history.</p></details>
       <p class="small muted">Re-importing the same file is safe: fills already in the app are skipped.</p>
     </div>
     <div class="card form">
@@ -538,11 +536,13 @@ function showMapping(box, parsed, fileName) {
   const remembered = state.settings.mappings[sig];
   const mapping = remembered ? { ...remembered.mapping } : C.guessMapping(parsed.headers, parsed.rows[0]);
   let source = remembered ? remembered.source : C.guessSource(parsed.headers);
+  if (!C.IMPORT_SOURCES.includes(source)) source = 'tv_paper';
   const colOpts = (sel) => `<option value="-1">—</option>` + parsed.headers.map((h, i) => `<option value="${i}" ${sel === i ? 'selected' : ''}>${esc(h || `Column ${i + 1}`)}</option>`).join('');
   box.innerHTML = `
     <h2>3. Check the columns</h2>
     <p class="small muted">${esc(fileName)} · ${parsed.rows.length} rows. I matched the columns automatically; fix any that look wrong.</p>
-    <label>Account / platform<select id="src">${Object.entries(C.SOURCES).filter(([k]) => k !== 'manual').map(([k, v]) => `<option value="${k}" ${k === source ? 'selected' : ''}>${v}${k === 'tv_paper' ? ' (paper)' : ' (live)'}</option>`).join('')}</select></label>
+    <label>Account<select id="src">${C.IMPORT_SOURCES.map((k) => `<option value="${k}" ${k === source ? 'selected' : ''}>${C.SOURCES[k]}</option>`).join('')}</select></label>
+    <p class="small muted">Paper: the app simulates fees. Live: the app uses only the fees in your file, plus any locate or borrow cost you enter on a trade.</p>
     ${C.FIELDS.map((f) => `<label>${f.label}<select data-f="${f.id}">${colOpts(mapping[f.id] ?? -1)}</select></label>`).join('')}
     <label>Fee columns (added together)<div class="small" id="feecols">${parsed.headers.map((h, i) => `<label style="display:inline-flex;gap:4px;margin-right:10px;align-items:center"><input type="checkbox" value="${i}" ${mapping.fees?.includes(i) ? 'checked' : ''} style="min-height:auto;width:auto">${esc(h)}</label>`).join('')}</div></label>
     <div id="preview"></div>
@@ -977,30 +977,20 @@ function feeEditor(box) {
   const f = { ...C.DEFAULT_FEES, ...(state.settings.fees || {}) };
   const inp = (id, label, step, suffix = '') => `<label>${label}<input id="fe-${id}" inputmode="decimal" value="${f[id]}" data-k="${id}">${suffix}</label>`;
   box.innerHTML = `<h2>Fees</h2>
-    <p class="small muted">Paper trades have no fees, so they're simulated with the commission below plus SEC and FINRA fees on sells. Live imports keep your broker's real fees. Locate and borrow costs are estimates unless you enter the real amount on a trade.</p>
-    <label>Simulate paper trades like<select id="fe-preset">${Object.entries(C.FEE_PRESETS).map(([k, p]) => `<option value="${k}" ${f.paperProfile === k ? 'selected' : ''}>${p.label}</option>`).join('')}<option value="custom" ${f.paperProfile === 'custom' ? 'selected' : ''}>Custom</option></select></label>
+    <p class="small muted"><b>Paper account:</b> TradingView charges no fees, so the app simulates them: the commission below, SEC and FINRA fees on sells, and locate and borrow estimates on shorts (replaced by the real amount if you enter one on a trade).<br><b>Live account:</b> only the fees from your imported file are used, plus any locate or borrow cost you enter on a trade. Nothing is simulated.</p>
     <div class="two">${inp('perShare', 'Commission $/share')}${inp('minOrder', 'Minimum $/order')}</div>
     <div class="two">${inp('locatePerShare', 'Locate estimate $/share')}${inp('borrowRate', 'Borrow rate %/year')}</div>
     <div class="two">${inp('secPerMillion', 'SEC fee $ per $1M sold')}${inp('tafPerShare', 'FINRA TAF $/share sold')}</div>
-    <label class="row" style="gap:8px;color:var(--ink)"><input type="checkbox" id="fe-live" ${f.liveEstimates ? 'checked' : ''} style="min-height:auto;width:auto"> Also estimate locate and borrow on live trades</label>
-    <p class="small muted">Commission presets are rough estimates: check your broker's current pricing. SEC and TAF are the official 2026 rates.</p>
+    <p class="small muted">Set the commission to what your future broker charges. SEC and TAF are the official 2026 rates.</p>
     <div class="small muted" id="fe-msg"></div>`;
   const saveFees = async () => {
     const n = { ...f };
     box.querySelectorAll('input[data-k]').forEach((i) => { const v = parseFloat(i.value.replace(',', '.')); if (!isNaN(v)) n[i.dataset.k] = v; });
-    n.liveEstimates = box.querySelector('#fe-live').checked;
-    n.paperProfile = box.querySelector('#fe-preset').value;
     state.settings.fees = n;
     await save();
     box.querySelector('#fe-msg').textContent = 'Saved. Stats now use these fees.';
   };
-  box.querySelector('#fe-preset').onchange = (e) => {
-    const p = C.FEE_PRESETS[e.target.value];
-    if (p) { box.querySelector('#fe-perShare').value = p.perShare; box.querySelector('#fe-minOrder').value = p.minOrder; }
-    saveFees();
-  };
   box.querySelectorAll('input').forEach((i) => i.addEventListener('change', () => {
-    if (['perShare', 'minOrder'].includes(i.dataset.k)) box.querySelector('#fe-preset').value = 'custom';
     saveFees();
   }));
 }

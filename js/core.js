@@ -8,7 +8,8 @@ export const DEFAULT_PATTERNS = [
 ];
 
 export const SOURCES = {
-  tv_paper: 'TradingView Paper',
+  tv_paper: 'TradingView · Paper account',
+  tv_live: 'TradingView · Live account',
   tradezero: 'TradeZero',
   cobra: 'Cobra Trading',
   other: 'Other broker',
@@ -16,6 +17,8 @@ export const SOURCES = {
 };
 
 export const isPaperSource = (s) => s === 'tv_paper';
+// Sources offered in the import picker (TradingView only for now).
+export const IMPORT_SOURCES = ['tv_paper', 'tv_live'];
 
 // ---------- CSV ----------
 
@@ -372,7 +375,7 @@ export const DEFAULT_FEES = {
   secPerMillion: 20.6, tafPerShare: 0.000195, tafMax: 9.79,
   locatePerShare: 0.02,       // default locate estimate, $/share (shorts)
   borrowRate: 30,             // % per year, for shorts held overnight
-  liveEstimates: true,        // also estimate locate/borrow on live trades
+  liveEstimates: false,       // live accounts use imported fees only (+ amounts entered by hand)
 };
 
 const nightsBetween = (a, b) => {
@@ -402,7 +405,7 @@ export function tradeCosts(t, tag, cfg) {
       }
     }
   }
-  if (t.side === 'short' && (paper || f.liveEstimates)) {
+  if (t.side === 'short' && paper) {
     const loc = num0(tag?.locate);
     out.locate = loc != null ? loc : t.qty * f.locatePerShare;
     out.locateManual = loc != null;
