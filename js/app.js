@@ -10,7 +10,8 @@ const state = {
   fills: [],
   manual: [],
   tags: {},
-  settings: { patterns: C.DEFAULT_PATTERNS, mappings: {} },
+  library: [],
+  settings: { patterns: [], mappings: {} },
 };
 let trades = [];
 const ui = { period: 'all', account: 'all', calMonth: null };
@@ -18,6 +19,7 @@ const ui = { period: 'all', account: 'all', calMonth: null };
 async function load() {
   const saved = await S.get('state');
   if (saved) Object.assign(state, saved, { settings: { ...state.settings, ...(saved.settings || {}) } });
+  state.library = state.library || [];
   const u = await S.get('ui');
   if (u) Object.assign(ui, u, { calMonth: null });
   recompute();
@@ -43,6 +45,9 @@ async function onRemote(remote) {
     for (const f of state.fills) if (!fills.has(f.key)) fills.set(f.key, f);
     const manual = new Map(remote.manual.map((m) => [m.id, m]));
     for (const m of state.manual) if (!manual.has(m.id)) manual.set(m.id, m);
+    const lib = new Map((remote.library || []).map((e) => [e.id, e]));
+    for (const e of state.library) if (!lib.has(e.id) || dirtyBeforeSync) lib.set(e.id, e);
+    state.library = [...lib.values()];
     const tags = { ...remote.tags };
     for (const [id, t] of Object.entries(state.tags)) if (!tags[id] || dirtyBeforeSync) tags[id] = t;
     state.fills = [...fills.values()];
@@ -57,6 +62,7 @@ async function onRemote(remote) {
     state.fills = remote.fills;
     state.manual = remote.manual;
     state.tags = remote.tags;
+    state.library = remote.library || [];
     if (remote.settings) Object.assign(state.settings, remote.settings);
     recompute();
     await S.set('state', state);
@@ -125,8 +131,9 @@ function route() {
   const [path, query] = h.split('?');
   const params = new URLSearchParams(query || '');
   const [name, arg] = path.split('/');
-  document.querySelectorAll('.tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === (name === 'trade' ? 'trades' : name === 'import' || name === 'add' ? 'more' : name)));
-  const views = { dash, patterns, calendar, trades: tradeList, trade: tradeDetail, more, import: importView, add: addTrade };
+  const tab = { trade: 'trades', import: 'more', add: 'more', lib: 'library', libadd: 'library' }[name] || name;
+  document.querySelectorAll('.tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
+  const views = { dash, patterns, calendar, trades: tradeList, trade: tradeDetail, more, import: importView, add: addTrade, library, lib: libDetail, libadd: libAdd };
   const fn = views[name] || dash;
   filtersEl.style.display = ['dash', 'patterns', 'calendar', 'trades'].includes(name) || !views[name] ? '' : 'none';
   view.innerHTML = '';
@@ -210,6 +217,7 @@ function patterns() {
   setTitle('Patterns');
   if (!trades.length) return emptyState();
   const list = filtered();
+  if (!state.settings.patterns.length) html(`<div class="note">You have no patterns yet. Add yours in <a href="#more">More › Patterns</a>.</div><div class="spacer"></div>`);
   const { groups, untagged } = C.byPattern(list, state.tags, state.settings.patterns);
   for (const g of groups) {
     html(`<div class="card">
@@ -278,7 +286,7 @@ function patternOptions(selected, { includeEmpty = true } = {}) {
   for (const g of state.settings.patterns) {
     if (!g.items.length) o += `<option value="${esc(g.group)}" ${selected === g.group ? 'selected' : ''}>${esc(g.group)}</option>`;
     else {
-      o += `<optgroup label="${esc(g.group)}">`;
+      o += `<optgroup label="${esc(g.group)}"><option value="${esc(g.group)}" ${selected === g.group ? 'selected' : ''}>${esc(g.group)} (general)</option>`;
       for (const it of g.items) { const v = g.group + ' / ' + it; o += `<option value="${esc(v)}" ${selected === v ? 'selected' : ''}>${esc(it)}</option>`; }
       o += `</optgroup>`;
     }
@@ -370,6 +378,8 @@ function tradeDetail(id) {
       <tr><th>Time</th><th>Side</th><th>Qty</th><th>Price</th><th>Fees</th></tr>
       ${t.fills.map((f) => `<tr><td>${fmtTime(f.time)}</td><td>${f.side}</td><td>${+f.qty.toFixed(4)}</td><td>${num(f.price, 4)}</td><td>${num(f.fees, 2)}</td></tr>`).join('')}
     </table></div></div>` : ''}
+    <a class="btn secondary" href="#libadd?symbol=${encodeURIComponent(t.symbol)}&date=${t.date}&pattern=${encodeURIComponent(tag.pattern || '')}&exchange=${encodeURIComponent(t.exchange || '')}">＋ Add this chart to the library</a>
+    <div class="spacer"></div>
     ${t.manual ? '<button class="danger" id="del">Delete this trade</button>' : ''}
   `);
   const savedEl = document.getElementById('saved');
@@ -420,17 +430,11 @@ function more() {
       <div class="row" style="flex-wrap:wrap"><button id="savekeys" class="secondary">Save</button><button id="prefetch" class="secondary">Save charts for offline</button></div>
       <div class="small muted" id="kmsg"></div>
     </div>
-    <div class="card form">
-      <h2>Patterns</h2>
-      <p class="small muted">One group per line. Put sub-patterns after a colon, separated by commas.</p>
-      <textarea id="pats" rows="5">${esc(state.settings.patterns.map((g) => g.group + (g.items.length ? ': ' + g.items.join(', ') : '')).join('\n'))}</textarea>
-      <button id="savepats" class="secondary">Save patterns</button>
-      <p class="small muted">Renaming a pattern here doesn't rename it on trades already tagged.</p>
-    </div>
+    <div class="card form" id="pated"></div>
     ${standalone ? '' : `<div class="card"><h2>Install on iPhone / iPad</h2><p class="small">In Safari, tap the Share button, then <b>Add to Home Screen</b>. The app then opens full screen and works without internet.</p></div>`}
     <div class="card">
       <h2>Data</h2>
-      <p class="small muted">${Sync.getUser() ? 'Cloud sync is on, so this also deletes the data on your other devices. ' : ''}${state.fills.length} imported fills · ${state.manual.length} manual trades · ${trades.length} trades in total.</p>
+      <p class="small muted">${Sync.getUser() ? 'Cloud sync is on, so this also deletes the data on your other devices. ' : ''}${state.fills.length} imported fills · ${state.manual.length} manual trades · ${trades.length} trades in total · ${state.library.length} library charts.</p>
       <button class="danger" id="wipe">Delete all data on this device</button>
     </div>
     <p class="small muted" style="text-align:center">Trade Review · works offline</p>
@@ -474,24 +478,16 @@ function more() {
     e.target.disabled = true;
     const tf = state.settings.chartTf || '5';
     kmsg.textContent = 'Starting…';
-    await prefetchAll(trades, tf, (p) => {
+    await prefetchAll(trades.concat(state.library.map(libAsTrade)), tf, (p) => {
       kmsg.innerHTML = p.error ? p.error : `Saved ${p.done} of ${p.total} trade days (${tf}-min bars)${p.failed ? `, ${p.failed} failed` : ''}.`;
     });
     e.target.disabled = false;
   };
-  document.getElementById('savepats').onclick = async () => {
-    const lines = document.getElementById('pats').value.split('\n').map((l) => l.trim()).filter(Boolean);
-    state.settings.patterns = lines.map((l) => {
-      const [g, rest] = l.split(/:(.*)/s);
-      return { group: g.trim(), items: (rest || '').split(',').map((s) => s.trim()).filter(Boolean) };
-    });
-    await save();
-    route();
-  };
+  patternEditor(document.getElementById('pated'));
   document.getElementById('wipe').onclick = async () => {
     if (!confirm('Delete every trade, tag and setting on this device? Save a backup first if unsure.')) return;
-    state.fills = []; state.manual = []; state.tags = {};
-    state.settings = { patterns: C.DEFAULT_PATTERNS, mappings: {} };
+    state.fills = []; state.manual = []; state.tags = {}; state.library = [];
+    state.settings = { patterns: [], mappings: {} };
     await save();
     route();
   };
@@ -681,3 +677,265 @@ function friendly(e) {
   return e.message || String(e);
 }
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+
+// ---------- Pattern editor (More) ----------
+
+function patternUsage(name, isGroup) {
+  const hit = (p) => p && (p === name || (isGroup && p.startsWith(name + ' / ')));
+  return {
+    trades: Object.values(state.tags).filter((t) => hit(t.pattern)).length,
+    lib: state.library.filter((e) => hit(e.pattern)).length,
+  };
+}
+function renamePattern(from, to, isGroup) {
+  const map = (p) => {
+    if (!p) return p;
+    if (p === from) return to;
+    if (isGroup && p.startsWith(from + ' / ')) return to + p.slice(from.length);
+    return p;
+  };
+  for (const t of Object.values(state.tags)) t.pattern = map(t.pattern);
+  for (const e of state.library) e.pattern = map(e.pattern);
+}
+function clearPattern(name, isGroup) {
+  const hit = (p) => p && (p === name || (isGroup && p.startsWith(name + ' / ')));
+  for (const t of Object.values(state.tags)) if (hit(t.pattern)) t.pattern = '';
+  for (const e of state.library) if (hit(e.pattern)) e.pattern = '';
+}
+
+function patternEditor(box) {
+  const P = state.settings.patterns;
+  const used = (u) => (u.trades || u.lib ? `<span class="small muted">${u.trades} trades · ${u.lib} charts</span>` : '');
+  box.innerHTML = `<h2>Patterns</h2>
+    <p class="small muted">Your own list, used for trades and the library. A pattern can have sub-patterns (for example “1st Green Day Short” › “Gap Up short”). Renaming updates every trade and chart that uses it.</p>
+    ${P.length ? '' : '<div class="note">No patterns yet. Add your first one below.</div>'}
+    ${P.map((g, gi) => `<div class="sub" style="margin-top:0">
+      <div class="row between"><b>${esc(g.group)}</b><span class="row" style="gap:4px">
+        <button class="secondary" data-act="ren" data-g="${gi}" aria-label="Rename">Rename</button>
+        <button class="danger" data-act="del" data-g="${gi}" aria-label="Delete">✕</button></span></div>
+      ${used(patternUsage(g.group, true))}
+      ${g.items.map((it, ii) => `<div class="row between" style="padding-left:14px;margin-top:6px"><span>› ${esc(it)}</span><span class="row" style="gap:4px">
+        <button class="secondary" data-act="ren" data-g="${gi}" data-i="${ii}">Rename</button>
+        <button class="danger" data-act="del" data-g="${gi}" data-i="${ii}">✕</button></span></div>`).join('')}
+      <div class="row" style="padding-left:14px;margin-top:6px"><input placeholder="New sub-pattern" data-newsub="${gi}" style="flex:1"><button class="secondary" data-act="addsub" data-g="${gi}">Add</button></div>
+    </div>`).join('')}
+    <div class="row" style="margin-top:10px"><input id="newgroup" placeholder="New pattern" style="flex:1"><button data-act="addgroup">Add</button></div>
+    ${P.length ? '' : '<button class="secondary" data-act="defaults">Start from the short-selling set (1st Green Day, Multi-Day, Bounce)</button>'}
+    <div class="small" id="pmsg"></div>`;
+  const msg = (t, bad) => { const e = box.querySelector('#pmsg'); e.className = 'small ' + (bad ? 'neg' : 'muted'); e.textContent = t; };
+  const done = async () => { await save(); patternEditor(box); };
+  box.onclick = async (ev) => {
+    const b = ev.target.closest('button[data-act]'); if (!b) return;
+    const gi = b.dataset.g != null ? +b.dataset.g : null;
+    const ii = b.dataset.i != null ? +b.dataset.i : null;
+    const g = gi != null ? P[gi] : null;
+    const exists = (name, list) => list.some((x) => x.toLowerCase() === name.toLowerCase());
+    switch (b.dataset.act) {
+      case 'addgroup': {
+        const v = box.querySelector('#newgroup').value.trim().replace(/\s*\/\s*/g, '-');
+        if (!v) return;
+        if (exists(v, P.map((x) => x.group))) return msg('That pattern already exists.', true);
+        P.push({ group: v, items: [] }); return done();
+      }
+      case 'addsub': {
+        const v = box.querySelector(`[data-newsub="${gi}"]`).value.trim().replace(/\s*\/\s*/g, '-');
+        if (!v) return;
+        if (exists(v, g.items)) return msg('That sub-pattern already exists.', true);
+        // Trades tagged with the bare group stay valid: they count in the group total.
+        g.items.push(v); return done();
+      }
+      case 'ren': {
+        const old = ii == null ? g.group : g.items[ii];
+        const v = (prompt('New name', old) || '').trim().replace(/\s*\/\s*/g, '-');
+        if (!v || v === old) return;
+        if (ii == null) {
+          if (exists(v, P.filter((x) => x !== g).map((x) => x.group))) return msg('That name is already used.', true);
+          renamePattern(g.group, v, true); g.group = v;
+        } else {
+          if (exists(v, g.items.filter((_, k) => k !== ii))) return msg('That name is already used.', true);
+          renamePattern(g.group + ' / ' + old, g.group + ' / ' + v, false); g.items[ii] = v;
+        }
+        return done();
+      }
+      case 'del': {
+        const name = ii == null ? g.group : g.group + ' / ' + g.items[ii];
+        const u = patternUsage(name, ii == null);
+        if (!confirm(`Delete “${name.replace(' / ', ' › ')}”?${u.trades || u.lib ? ` ${u.trades} trades and ${u.lib} library charts will lose this tag.` : ''}`)) return;
+        clearPattern(name, ii == null);
+        if (ii == null) P.splice(gi, 1); else g.items.splice(ii, 1);
+        return done();
+      }
+      case 'defaults':
+        state.settings.patterns = JSON.parse(JSON.stringify(C.DEFAULT_PATTERNS)); return done();
+    }
+  };
+}
+
+// ---------- Library ----------
+
+const libAsTrade = (e) => ({
+  id: 'lib_' + e.id, symbol: e.symbol, exchange: e.exchange || '', date: e.date,
+  entryTime: e.date + 'T09:30:00', exitTime: null, fills: [], noFills: true, side: 'short', qty: 0, entryPrice: 0,
+});
+const tradesOn = (symbol, date) => trades.filter((t) => t.symbol === symbol && t.date === date);
+
+function library(_, params) {
+  setTitle('Library');
+  const pat = params.get('pattern') || '';
+  const q = (params.get('q') || '').toUpperCase();
+  const tradedF = params.get('traded') || '';
+  let list = state.library.slice();
+  if (pat === '__none') list = list.filter((e) => !e.pattern);
+  else if (pat) list = list.filter((e) => e.pattern === pat || C.patternGroup(e.pattern) === pat);
+  if (q) list = list.filter((e) => e.symbol.includes(q));
+  if (tradedF) list = list.filter((e) => (tradesOn(e.symbol, e.date).length > 0) === (tradedF === 'yes'));
+  list.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : a.symbol < b.symbol ? -1 : 1));
+  // pattern filter options with counts
+  const count = (p, grp) => state.library.filter((e) => (grp ? C.patternGroup(e.pattern) === p : e.pattern === p)).length;
+  let opts = `<option value="">All patterns (${state.library.length})</option>`;
+  for (const g of state.settings.patterns) {
+    opts += `<option value="${esc(g.group)}" ${pat === g.group ? 'selected' : ''}>${esc(g.group)} (${count(g.group, true)})</option>`;
+    for (const it of g.items) { const v = g.group + ' / ' + it; opts += `<option value="${esc(v)}" ${pat === v ? 'selected' : ''}>  › ${esc(it)} (${count(v)})</option>`; }
+  }
+  opts += `<option value="__none" ${pat === '__none' ? 'selected' : ''}>No pattern (${state.library.filter((e) => !e.pattern).length})</option>`;
+  html(`<div class="row" style="margin-bottom:8px;gap:6px">
+      <select id="lp" style="flex:1;min-width:0">${opts}</select>
+      <a class="btn" href="#libadd">＋ Add</a>
+    </div>
+    <div class="row" style="margin-bottom:10px;gap:6px">
+      <input id="lq" placeholder="Search ticker" value="${esc(q)}" autocapitalize="characters" style="flex:1;min-width:0">
+      <select id="lt"><option value="">Traded or not</option><option value="yes" ${tradedF === 'yes' ? 'selected' : ''}>I traded it</option><option value="no" ${tradedF === 'no' ? 'selected' : ''}>Not traded</option></select>
+    </div>
+    ${state.library.length ? `<div class="small muted" style="margin-bottom:8px">${list.length} chart${list.length === 1 ? '' : 's'}</div>` : ''}
+    <div class="list">${list.map((e) => {
+      const tr = tradesOn(e.symbol, e.date);
+      const pnl = tr.reduce((s, t) => s + (t.open ? 0 : t.pnl), 0);
+      return `<a class="item" href="#lib/${encodeURIComponent(e.id)}">
+        <div><div><span class="sym">${esc(e.symbol)}</span> ${tr.length ? '<span class="badge">traded</span>' : ''}</div>
+        <div class="meta">${fmtDate(e.date)}</div>
+        <div class="meta">${e.pattern ? esc(patternLabel(e.pattern)) : '<span class="badge warn">no pattern</span>'}</div></div>
+        <div class="amt ${cls(pnl)}">${tr.length ? money(pnl) : '<span class="muted">›</span>'}</div></a>`;
+    }).join('') || `<div class="empty-state">${state.library.length ? 'No charts match these filters.' : 'Your library is empty.<br>Add a ticker, a date and a pattern to start building your workbook.'}</div>`}</div>`);
+  const go = () => {
+    const p = new URLSearchParams();
+    const v = (id) => document.getElementById(id).value.trim();
+    if (v('lp')) p.set('pattern', v('lp'));
+    if (v('lq')) p.set('q', v('lq'));
+    if (v('lt')) p.set('traded', v('lt'));
+    location.hash = '#library' + (p.toString() ? '?' + p : '');
+  };
+  ['lp', 'lt', 'lq'].forEach((id) => document.getElementById(id).addEventListener('change', go));
+}
+
+function symbolSuggestions() {
+  return [...new Set(trades.map((t) => t.symbol).concat(state.library.map((e) => e.symbol)))].sort();
+}
+
+function libAdd(_, params) {
+  setTitle('Add to library');
+  const today = isoDate(new Date());
+  html(`<div class="card form">
+    <label>Ticker<input id="ls" list="symlist" autocapitalize="characters" autocomplete="off" placeholder="Search a ticker, e.g. ABCD" value="${esc(params.get('symbol') || '')}"></label>
+    <datalist id="symlist">${symbolSuggestions().map((s) => `<option value="${esc(s)}">`).join('')}</datalist>
+    <div class="small muted" id="lsinfo"></div>
+    <label>Date<input id="ld" type="date" max="${today}" value="${esc(params.get('date') || '')}"></label>
+    <label>Pattern<select id="lpat">${patternOptions(params.get('pattern') || '')}</select></label>
+    ${state.settings.patterns.length ? '' : '<div class="note">Add your patterns first in <a href="#more">More › Patterns</a>.</div>'}
+    <label>Notes<textarea id="ln" placeholder="What makes this a textbook example? Key levels, volume, catalyst…"></textarea></label>
+    <button id="lsave">Save to library</button>
+    <div class="neg small" id="lerr"></div>
+  </div>`);
+  const si = document.getElementById('ls');
+  const info = document.getElementById('lsinfo');
+  // Ticker search through Alpaca's asset list (cached), when a key is set.
+  loadAssets().then((assets) => {
+    if (!assets) return;
+    const dl = document.getElementById('symlist');
+    if (!dl) return;
+    const mine = new Set(symbolSuggestions());
+    dl.innerHTML = symbolSuggestions().map((s) => `<option value="${esc(s)}">`).join('')
+      + assets.filter((a) => !mine.has(a.s)).map((a) => `<option value="${esc(a.s)}">${esc(a.n)}</option>`).join('');
+    const show = () => { const a = assets.find((x) => x.s === si.value.trim().toUpperCase()); info.textContent = a ? `${a.n} · ${a.x}` : ''; };
+    si.addEventListener('input', show); show();
+  });
+  document.getElementById('lsave').onclick = async () => {
+    const symbol = si.value.trim().toUpperCase().replace(/^.*:/, '');
+    const date = document.getElementById('ld').value;
+    const err = document.getElementById('lerr');
+    if (!symbol) { err.textContent = 'Enter a ticker.'; return; }
+    if (!date) { err.textContent = 'Pick the date of the chart.'; return; }
+    const dup = state.library.find((e) => e.symbol === symbol && e.date === date);
+    if (dup && !confirm(`${symbol} on ${date} is already in the library. Add it again?`)) return;
+    const e = {
+      id: 'l' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5),
+      symbol, date, exchange: params.get('exchange') || '',
+      pattern: document.getElementById('lpat').value,
+      notes: document.getElementById('ln').value,
+      created: new Date().toISOString(),
+    };
+    state.library.push(e);
+    await save();
+    location.hash = '#lib/' + encodeURIComponent(e.id);
+  };
+}
+
+let assetsP = null;
+function loadAssets() {
+  if (!assetsP) assetsP = (async () => {
+    const cached = await S.get('assets');
+    if (cached && Date.now() - cached.at < 7 * 864e5) return cached.list;
+    const keys = await getKeys();
+    if (!keys || !navigator.onLine) return cached ? cached.list : null;
+    try {
+      const r = await fetch('https://paper-api.alpaca.markets/v2/assets?status=active&asset_class=us_equity', { headers: { 'APCA-API-KEY-ID': keys.id, 'APCA-API-SECRET-KEY': keys.secret } });
+      if (!r.ok) return cached ? cached.list : null;
+      const list = (await r.json()).filter((a) => a.tradable).map((a) => ({ s: a.symbol, n: a.name, x: a.exchange }));
+      await S.set('assets', { at: Date.now(), list });
+      return list;
+    } catch { return cached ? cached.list : null; }
+  })();
+  return assetsP;
+}
+
+function libDetail(id) {
+  const e = state.library.find((x) => x.id === id);
+  if (!e) { setTitle('Library'); html('<div class="empty-state">Chart not found.</div>'); return; }
+  setTitle(e.symbol);
+  const tr = tradesOn(e.symbol, e.date);
+  const fake = libAsTrade(e);
+  html(`
+    <div class="card">
+      <div class="small muted">${fmtDate(e.date)}</div>
+      <h3 style="margin:2px 0 0">${esc(e.symbol)} ${e.pattern ? `<span class="badge">${esc(patternLabel(e.pattern))}</span>` : ''}</h3>
+      ${tr.length ? `<div class="spacer"></div><div class="small">You traded it that day:</div><div class="list" style="margin-top:6px">${tr.map(tradeRow).join('')}</div>` : '<div class="small muted">Not traded.</div>'}
+    </div>
+    <div class="card" id="chart-card">
+      <h2>Chart of the day · replay</h2>
+      <div id="replay-slot"></div>
+      <div class="spacer"></div>
+      <a class="btn secondary" href="${C.tradingViewUrl(fake)}" target="_blank" rel="noopener">Open ${esc(e.symbol)} in TradingView</a>
+    </div>
+    <div class="card form">
+      <h2>Classification</h2>
+      <label>Pattern<select id="lpat">${patternOptions(e.pattern)}</select></label>
+      <label>Date<input id="ld" type="date" value="${esc(e.date)}"></label>
+      <label>Notes<textarea id="ln">${esc(e.notes || '')}</textarea></label>
+      <div class="small muted" id="lsaved"></div>
+    </div>
+    <button class="danger" id="ldel">Remove from library</button>`);
+  const persist = async () => {
+    const newDate = document.getElementById('ld').value || e.date;
+    const reload = newDate !== e.date;
+    Object.assign(e, { pattern: document.getElementById('lpat').value, date: newDate, notes: document.getElementById('ln').value });
+    await save();
+    if (reload) route(); else document.getElementById('lsaved').textContent = 'Saved';
+  };
+  ['lpat', 'ld', 'ln'].forEach((x) => document.getElementById(x).addEventListener('change', persist));
+  document.getElementById('ldel').onclick = async () => {
+    if (!confirm(`Remove ${e.symbol} (${e.date}) from the library?`)) return;
+    state.library = state.library.filter((x) => x.id !== e.id);
+    await save();
+    location.hash = '#library';
+  };
+  mountReplay(document.getElementById('replay-slot'), tr.length === 1 ? tr[0] : fake, tr.length === 1 ? new Proxy({}, { get: (_, k) => state.tags[tr[0].id]?.[k] }) : {}, state.settings, save);
+}

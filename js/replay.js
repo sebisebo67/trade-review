@@ -77,7 +77,7 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings) {
     <div class="spacer"></div>
     <div class="row between" style="flex-wrap:wrap;gap:8px">
       <div class="seg" id="tf">${Object.keys(TF).map((k) => `<button data-tf="${k}" class="${k === tf ? 'on' : ''}">${k}m</button>`).join('')}</div>
-      <label class="small muted row" style="gap:6px"><input type="checkbox" id="blind" style="min-height:auto;width:auto"> Hide my trades</label>
+      ${trade.noFills ? '<span></span>' : '<label class="small muted row" style="gap:6px"><input type="checkbox" id="blind" style="min-height:auto;width:auto"> Hide my trades</label>'}
     </div>
     <div class="spacer"></div>
     <div id="lw" style="height:340px;border-radius:10px;overflow:hidden"></div>
@@ -103,6 +103,7 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings) {
 
   const barSec = () => +tf * 60;
   const fillMarks = () => {
+    if (trade.noFills) return [];
     const src = trade.fills.length ? trade.fills : [
       { time: trade.entryTime, side: trade.side === 'short' ? 'sell' : 'buy', qty: trade.qty, price: trade.entryPrice },
       ...(trade.exitTime ? [{ time: trade.exitTime, side: trade.side === 'short' ? 'buy' : 'sell', qty: trade.qty, price: trade.exitPrice }] : []),
@@ -117,7 +118,7 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings) {
 
   const drawMarkers = () => {
     if (!candles) return;
-    const blind = slot.querySelector('#blind').checked;
+    const blind = !!slot.querySelector('#blind')?.checked;
     const nowT = data[idx]?.time ?? 0;
     const marks = blind ? [] : fillMarks().filter((m) => m.bt <= nowT).map((m) => ({
       time: m.bt,
@@ -186,7 +187,7 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings) {
     // Replay starts at 9:30 on the trade day, or 30 minutes before your first fill if that's earlier.
     const dayStart = wallToChartTime(trade.date + 'T00:00:00', 'ET');
     const open930 = dayStart + 9.5 * 3600;
-    const firstFill = Math.min(...fillMarks().map((m) => m.ct));
+    const firstFill = trade.noFills ? Infinity : Math.min(...fillMarks().map((m) => m.ct));
     const startT = Math.min(open930, firstFill - 1800);
     startIdx = data.findIndex((b) => b.time >= startT);
     if (startIdx < 0) startIdx = data.length - 1;
@@ -228,7 +229,7 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings) {
     chart.timeScale().setVisibleLogicalRange({ from, to: data.length + 4 });
   };
   slot.querySelector('#spd').onchange = () => { if (timer) play(); };
-  slot.querySelector('#blind').onchange = drawMarkers;
+  if (slot.querySelector('#blind')) slot.querySelector('#blind').onchange = drawMarkers;
   load();
 }
 

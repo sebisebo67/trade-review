@@ -6,6 +6,7 @@
 //   fills/{YYYY-MM}   { f: { [hash]: fill } }
 //   meta/tags         { t: { [hash]: { id, ...tag } } }
 //   meta/manual       { m: { [id]: manualTrade } }
+//   meta/library      { l: { [id]: libraryEntry } }
 //   meta/settings     { patterns, mappings, tz, chartTf }
 import { FIREBASE_CONFIG } from './firebase-config.js';
 import * as S from './store.js';
@@ -13,7 +14,7 @@ import * as S from './store.js';
 let fb = null;       // the Firebase module, loaded on demand
 let auth, db, user = null;
 let unsub = [];
-let cloud = { fills: {}, tags: {}, manual: {}, settings: null, loaded: new Set() };
+let cloud = { fills: {}, tags: {}, manual: {}, library: {}, settings: null, loaded: new Set() };
 let onRemote = () => {};
 let onStatus = () => {};
 let status = 'off';
@@ -58,7 +59,7 @@ export async function init({ remote, statusCb }) {
   fb.onAuthStateChanged(auth, (u) => {
     user = u;
     unsub.forEach((f) => f()); unsub = [];
-    cloud = { fills: {}, tags: {}, manual: {}, settings: null, loaded: new Set() };
+    cloud = { fills: {}, tags: {}, manual: {}, library: {}, settings: null, loaded: new Set() };
     if (u) listen(); else setStatus('signedout');
   });
 }
@@ -73,7 +74,7 @@ export const resetPassword = (email) => fb.sendPasswordResetEmail(auth, email);
 function listen() {
   setStatus('syncing');
   const base = `users/${user.uid}`;
-  const parts = ['fills', 'tags', 'manual', 'settings'];
+  const parts = ['fills', 'tags', 'manual', 'library', 'settings'];
   const ready = () => parts.every((p) => cloud.loaded.has(p));
   const changed = () => { if (ready()) { onRemote(snapshotState()); setStatus('on'); } };
   const err = (e) => setStatus('error', e.code === 'permission-denied' ? 'Firestore refused access. Check the security rules (see the setup steps).' : e.message);
@@ -82,7 +83,7 @@ function listen() {
     snap.forEach((d) => Object.assign(all, d.data().f || {}));
     cloud.fills = all; cloud.loaded.add('fills'); changed();
   }, err));
-  for (const [name, field] of [['tags', 't'], ['manual', 'm']]) {
+  for (const [name, field] of [['tags', 't'], ['manual', 'm'], ['library', 'l']]) {
     unsub.push(fb.onSnapshot(fb.doc(db, `${base}/meta/${name}`), (d) => {
       cloud[name] = (d.exists() && d.data()[field]) || {}; cloud.loaded.add(name); changed();
     }, err));
@@ -99,17 +100,19 @@ function snapshotState() {
     fills: Object.values(cloud.fills),
     tags,
     manual: Object.values(cloud.manual),
+    library: Object.values(cloud.library),
     settings: cloud.settings,
-    empty: !Object.keys(cloud.fills).length && !Object.keys(cloud.tags).length && !Object.keys(cloud.manual).length && !cloud.settings,
+    empty: !Object.keys(cloud.fills).length && !Object.keys(cloud.tags).length && !Object.keys(cloud.manual).length && !Object.keys(cloud.library).length && !cloud.settings,
   };
 }
 
-const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const stable = (v) => (v && typeof v === 'object' ? (Array.isArray(v) ? '[' + v.map(stable).join(',') + ']' : '{' + Object.keys(v).sort().filter((k) => v[k] !== undefined).map((k) => JSON.stringify(k) + ':' + stable(v[k])).join(',') + '}') : JSON.stringify(v));
+const same = (a, b) => stable(a) === stable(b);
 const clean = (o) => JSON.parse(JSON.stringify(o)); // drop undefined
 
 // Write whatever differs between the local state and the cloud copy.
 export async function push(state, { removeMissing = true } = {}) {
-  if (!user || !db || !['fills', 'tags', 'manual', 'settings'].every((p) => cloud.loaded.has(p))) return;
+  if (!user || !db || !['fills', 'tags', 'manual', 'library', 'settings'].every((p) => cloud.loaded.has(p))) return;
   const base = `users/${user.uid}`;
   const batch = fb.writeBatch(db);
   let n = 0;
@@ -142,6 +145,12 @@ export async function push(state, { removeMissing = true } = {}) {
   for (const m of state.manual) { localMan.add(m.id); if (!same(cloud.manual[m.id], m)) manUpd[m.id] = clean(m); }
   if (removeMissing) for (const id of Object.keys(cloud.manual)) if (!localMan.has(id)) manUpd[id] = fb.deleteField();
   if (Object.keys(manUpd).length) { batch.set(fb.doc(db, `${base}/meta/manual`), { m: manUpd }, { merge: true }); n++; }
+  // library
+  const libUpd = {};
+  const localLib = new Set();
+  for (const e of state.library || []) { localLib.add(e.id); if (!same(cloud.library[e.id], e)) libUpd[e.id] = clean(e); }
+  if (removeMissing) for (const id of Object.keys(cloud.library)) if (!localLib.has(id)) libUpd[id] = fb.deleteField();
+  if (Object.keys(libUpd).length) { batch.set(fb.doc(db, `${base}/meta/library`), { l: libUpd }, { merge: true }); n++; }
   // settings (whole doc)
   const s = clean({ patterns: state.settings.patterns, mappings: state.settings.mappings || {}, tz: state.settings.tz || 'ET', chartTf: state.settings.chartTf || '5' });
   if (!same(cloud.settings && { patterns: cloud.settings.patterns, mappings: cloud.settings.mappings || {}, tz: cloud.settings.tz || 'ET', chartTf: cloud.settings.chartTf || '5' }, s)) { batch.set(fb.doc(db, `${base}/meta/settings`), s); n++; }
