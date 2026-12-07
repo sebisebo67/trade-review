@@ -1,0 +1,16 @@
+# Trade Review
+
+An offline-first trade journal for iPhone and iPad (installable web app).
+
+- Import fills from TradingView Paper Trading (Order History CSV), TradeZero, Cobra Trading / DAS, or any broker CSV (columns are matched automatically and can be adjusted).
+- Fills are combined into round-trip trades (scale-ins, partial exits, flips).
+- Tag each trade with a pattern, stop and target; stats per pattern and overall: win rate, avg $ P/L, planned R:R, realized R, profit factor.
+- Equity curve, daily P/L calendar.
+- Chart of the trade day with bar replay (1/2/5-min bars from Alpaca's free market data API, cached for offline), plus a link to the ticker on TradingView.
+- All data stays on the device (IndexedDB). Backup/restore via a JSON file.
+
+## Hosting
+Any static HTTPS host works (GitHub Pages, Netlify, Cloudflare Pages). No build step: upload this folder as is.
+Bump `VERSION` in `sw.js` when releasing changes so installed apps pick them up.
+
+Charting: TradingView Lightweight Charts (Apache-2.0), vendored in `vendor/`.

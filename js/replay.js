@@ -1,0 +1,249 @@
+// In-app chart of the trade day with bar-by-bar replay.
+// Data: Alpaca Market Data API (free account), cached on the device for offline use.
+import { createChart, CandlestickSeries, HistogramSeries, createSeriesMarkers, LineStyle, CrosshairMode } from '../vendor/lightweight-charts.mjs';
+import * as S from './store.js';
+
+const TF = { 1: '1Min', 2: '2Min', 5: '5Min' };
+const ET = 'America/New_York';
+const etFmt = new Intl.DateTimeFormat('en-US', { timeZone: ET, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+
+// Chart time = New York wall clock expressed as if it were UTC (so the axis shows market time).
+function toChartTime(d) {
+  const p = Object.fromEntries(etFmt.formatToParts(d).map((x) => [x.type, x.value]));
+  return Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour % 24, +p.minute, +p.second) / 1000;
+}
+function wallToChartTime(str, tz) {
+  const [d, t = '00:00:00'] = str.split('T');
+  const [y, mo, da] = d.split('-').map(Number);
+  const [h, mi, se] = t.split(':').map(Number);
+  if (tz === 'local') return toChartTime(new Date(y, mo - 1, da, h, mi, se || 0));
+  return Date.UTC(y, mo - 1, da, h, mi, se || 0) / 1000;
+}
+const chartTimeLabel = (ct) => new Date(ct * 1000).toISOString().slice(11, 16);
+const addDays = (iso, n) => { const d = new Date(iso + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+
+export async function getKeys() { return (await S.get('alpaca')) || null; }
+export async function setKeys(k) { return k ? S.set('alpaca', k) : S.del('alpaca'); }
+
+export async function fetchBars(symbol, date, tf, { force = false } = {}) {
+  const ck = `bars:${symbol}:${date}:${tf}`;
+  if (!force) { const c = await S.get(ck); if (c) return c; }
+  const keys = await getKeys();
+  if (!keys) throw new Error('nokey');
+  if (!navigator.onLine) throw new Error('offline');
+  const start = addDays(date, -4) + 'T08:00:00Z';
+  const end = addDays(date, 1) + 'T01:00:00Z';
+  const tryFeed = async (feed) => {
+    let bars = [];
+    let token = '';
+    for (let page = 0; page < 10; page++) {
+      const url = `https://data.alpaca.markets/v2/stocks/${encodeURIComponent(symbol)}/bars?timeframe=${TF[tf]}&start=${start}&end=${end}&limit=10000&adjustment=raw&feed=${feed}&sort=asc${token ? '&page_token=' + encodeURIComponent(token) : ''}`;
+      const r = await fetch(url, { headers: { 'APCA-API-KEY-ID': keys.id, 'APCA-API-SECRET-KEY': keys.secret } });
+      if (!r.ok) { const e = new Error('http'); e.status = r.status; e.body = await r.text().catch(() => ''); throw e; }
+      const j = await r.json();
+      bars = bars.concat(j.bars || []);
+      token = j.next_page_token;
+      if (!token) break;
+    }
+    return bars;
+  };
+  let feed = 'sip';
+  let bars;
+  try { bars = await tryFeed('sip'); }
+  catch (e) {
+    if (e.status === 403 || e.status === 422) { feed = 'iex'; bars = await tryFeed('iex'); }
+    else throw e;
+  }
+  const data = { feed, fetched: new Date().toISOString(), bars: bars.map((b) => ({ t: b.t, o: b.o, h: b.h, l: b.l, c: b.c, v: b.v })) };
+  await S.set(ck, data);
+  return data;
+}
+
+function errorText(e) {
+  if (e.message === 'nokey') return 'Add your free Alpaca data key in <a href="#more">More › Chart data</a> to see this day’s chart here.';
+  if (e.message === 'offline') return 'You’re offline and this chart wasn’t saved yet. Use <a href="#more">More › Save charts for offline</a> before travelling.';
+  if (e.status === 401 || e.status === 403) return 'Alpaca refused the key. Check the key ID and secret in <a href="#more">More › Chart data</a>.';
+  if (e.status === 429) return 'Too many chart requests for a moment. Try again in a minute.';
+  if (e instanceof TypeError) return 'Couldn’t reach Alpaca (network error or the browser blocked the request).';
+  return 'Couldn’t load the chart' + (e.status ? ` (error ${e.status})` : '') + '.';
+}
+
+const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+
+export async function mountReplay(slot, trade, tag, settings, saveSettings) {
+  let tf = settings.chartTf || '5';
+  const tz = settings.tz || 'ET';
+  slot.innerHTML = `
+    <div class="spacer"></div>
+    <div class="row between" style="flex-wrap:wrap;gap:8px">
+      <div class="seg" id="tf">${Object.keys(TF).map((k) => `<button data-tf="${k}" class="${k === tf ? 'on' : ''}">${k}m</button>`).join('')}</div>
+      <label class="small muted row" style="gap:6px"><input type="checkbox" id="blind" style="min-height:auto;width:auto"> Hide my trades</label>
+    </div>
+    <div class="spacer"></div>
+    <div id="lw" style="height:340px;border-radius:10px;overflow:hidden"></div>
+    <div class="row between" style="margin-top:8px;flex-wrap:wrap;gap:6px">
+      <div class="row" style="gap:6px">
+        <button class="secondary" id="rs" aria-label="Restart replay">⏮</button>
+        <button class="secondary" id="sb" aria-label="Back one bar">◀</button>
+        <button id="pp" aria-label="Play" style="min-width:72px">Play</button>
+        <button class="secondary" id="sf" aria-label="Forward one bar">▶|</button>
+        <button class="secondary" id="all" aria-label="Show whole day">⏭</button>
+      </div>
+      <select id="spd" aria-label="Replay speed">
+        <option value="1">1 bar/s</option><option value="2" selected>2 bars/s</option><option value="4">4 bars/s</option><option value="8">8 bars/s</option><option value="16">16 bars/s</option>
+      </select>
+    </div>
+    <div class="small muted" id="rstat" style="margin-top:6px">Loading chart…</div>`;
+  const stat = slot.querySelector('#rstat');
+  const box = slot.querySelector('#lw');
+  let chart, candles, vol, markersApi, lines = [], data = [], idx = 0, timer = null, startIdx = 0;
+
+  const cleanup = () => { clearInterval(timer); timer = null; if (chart) { chart.remove(); chart = null; } };
+  window.addEventListener('hashchange', cleanup, { once: true });
+
+  const barSec = () => +tf * 60;
+  const fillMarks = () => {
+    const src = trade.fills.length ? trade.fills : [
+      { time: trade.entryTime, side: trade.side === 'short' ? 'sell' : 'buy', qty: trade.qty, price: trade.entryPrice },
+      ...(trade.exitTime ? [{ time: trade.exitTime, side: trade.side === 'short' ? 'buy' : 'sell', qty: trade.qty, price: trade.exitPrice }] : []),
+    ];
+    return src.map((f) => {
+      const ct = wallToChartTime(f.time, tz);
+      return { ct, bt: ct - (ct % barSec()), side: f.side, qty: f.qty, price: f.price };
+    });
+  };
+
+  const colors = () => ({ up: css('--pos-fill') || '#0aac23', down: css('--neg-fill') || '#dc3c3d', text: css('--ink-2'), grid: css('--grid'), bg: css('--surface') });
+
+  const drawMarkers = () => {
+    if (!candles) return;
+    const blind = slot.querySelector('#blind').checked;
+    const nowT = data[idx]?.time ?? 0;
+    const marks = blind ? [] : fillMarks().filter((m) => m.bt <= nowT).map((m) => ({
+      time: m.bt,
+      position: m.side === 'sell' ? 'aboveBar' : 'belowBar',
+      shape: m.side === 'sell' ? 'arrowDown' : 'arrowUp',
+      color: m.side === 'sell' ? '#dc3c3d' : '#257de0',
+      text: `${m.side === 'sell' ? 'S' : 'B'} ${+m.qty.toFixed(2)} @ ${m.price}`,
+    })).sort((a, b) => a.time - b.time);
+    markersApi.setMarkers(marks);
+    lines.forEach((l) => candles.removePriceLine(l));
+    lines = [];
+    const entered = fillMarks()[0]?.bt <= nowT;
+    if (!blind && entered) {
+      const add = (price, color, title, style = LineStyle.Dashed) => { if (price > 0) lines.push(candles.createPriceLine({ price, color, lineWidth: 1, lineStyle: style, axisLabelVisible: true, title })); };
+      add(trade.entryPrice, '#888888', 'entry', LineStyle.Dotted);
+      add(+tag?.stop, '#dc3c3d', 'stop');
+      add(+tag?.target, '#0aac23', 'target');
+    }
+  };
+
+  const status = () => {
+    const b = data[idx];
+    if (!b) return;
+    const d = new Date(b.time * 1000).toISOString();
+    stat.textContent = `${d.slice(0, 10)} · ${chartTimeLabel(b.time)} New York time · bar ${idx + 1}/${data.length}`;
+  };
+
+  const render = (full) => {
+    if (full) {
+      candles.setData(data.slice(0, idx + 1));
+      vol.setData(data.slice(0, idx + 1).map((b) => ({ time: b.time, value: b.v, color: b.close >= b.open ? 'rgba(10,172,35,.35)' : 'rgba(220,60,61,.35)' })));
+    } else {
+      const b = data[idx];
+      candles.update(b);
+      vol.update({ time: b.time, value: b.v, color: b.close >= b.open ? 'rgba(10,172,35,.35)' : 'rgba(220,60,61,.35)' });
+    }
+    const span = Math.round(390 / +tf / 2) + 10;
+    chart.timeScale().setVisibleLogicalRange({ from: idx - span, to: idx + 8 });
+    drawMarkers();
+    status();
+    slot.querySelector('#pp').textContent = timer ? 'Pause' : 'Play';
+  };
+
+  const stop = () => { clearInterval(timer); timer = null; slot.querySelector('#pp').textContent = 'Play'; };
+  const play = () => {
+    if (idx >= data.length - 1) return;
+    const spd = +slot.querySelector('#spd').value;
+    clearInterval(timer);
+    timer = setInterval(() => {
+      if (idx >= data.length - 1) { stop(); return; }
+      idx++;
+      render(false);
+    }, 1000 / spd);
+    slot.querySelector('#pp').textContent = 'Pause';
+  };
+
+  const load = async () => {
+    stop();
+    stat.textContent = 'Loading chart…';
+    let res;
+    try { res = await fetchBars(trade.symbol, trade.date, tf); }
+    catch (e) { stat.innerHTML = errorText(e); if (chart) { chart.remove(); chart = null; } box.style.display = 'none'; return; }
+    box.style.display = '';
+    data = res.bars.map((b) => ({ time: toChartTime(new Date(b.t)), open: b.o, high: b.h, low: b.l, close: b.c, v: b.v }));
+    if (!data.length) { stat.textContent = 'Alpaca has no bars for this ticker and day.'; box.style.display = 'none'; return; }
+    // Replay starts at 9:30 on the trade day, or 30 minutes before your first fill if that's earlier.
+    const dayStart = wallToChartTime(trade.date + 'T00:00:00', 'ET');
+    const open930 = dayStart + 9.5 * 3600;
+    const firstFill = Math.min(...fillMarks().map((m) => m.ct));
+    const startT = Math.min(open930, firstFill - 1800);
+    startIdx = data.findIndex((b) => b.time >= startT);
+    if (startIdx < 0) startIdx = data.length - 1;
+    idx = startIdx;
+    if (!chart) {
+      const c = colors();
+      chart = createChart(box, {
+        autoSize: true,
+        layout: { background: { color: c.bg }, textColor: c.text, attributionLogo: true },
+        grid: { vertLines: { color: c.grid }, horzLines: { color: c.grid } },
+        crosshair: { mode: CrosshairMode.Normal },
+        timeScale: { timeVisible: true, secondsVisible: false, rightOffset: 8 },
+        rightPriceScale: { scaleMargins: { top: 0.08, bottom: 0.25 } },
+      });
+      candles = chart.addSeries(CandlestickSeries, { upColor: c.up, downColor: c.down, borderVisible: false, wickUpColor: c.up, wickDownColor: c.down });
+      vol = chart.addSeries(HistogramSeries, { priceScaleId: 'vol', priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false });
+      chart.priceScale('vol').applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
+      markersApi = createSeriesMarkers(candles, []);
+    }
+    render(true);
+    if (res.feed === 'iex') stat.textContent += ' · IEX-only volume (partial)';
+  };
+
+  slot.querySelector('#tf').onclick = (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    tf = b.dataset.tf;
+    slot.querySelectorAll('#tf button').forEach((x) => x.classList.toggle('on', x === b));
+    settings.chartTf = tf; saveSettings();
+    load();
+  };
+  slot.querySelector('#pp').onclick = () => (timer ? stop() : play());
+  slot.querySelector('#sf').onclick = () => { stop(); if (idx < data.length - 1) { idx++; render(false); } };
+  slot.querySelector('#sb').onclick = () => { stop(); if (idx > 0) { idx--; render(true); } };
+  slot.querySelector('#rs').onclick = () => { stop(); idx = startIdx; render(true); };
+  slot.querySelector('#all').onclick = () => {
+    stop(); idx = data.length - 1; render(true);
+    const dayStart = wallToChartTime(trade.date + 'T04:00:00', 'ET');
+    const from = Math.max(0, data.findIndex((b) => b.time >= dayStart));
+    chart.timeScale().setVisibleLogicalRange({ from, to: data.length + 4 });
+  };
+  slot.querySelector('#spd').onchange = () => { if (timer) play(); };
+  slot.querySelector('#blind').onchange = drawMarkers;
+  load();
+}
+
+// Download and cache bars for many trades (for offline use while travelling).
+export async function prefetchAll(trades, tf, onProgress) {
+  const days = [...new Map(trades.map((t) => [`${t.symbol}|${t.date}`, t])).values()];
+  let done = 0, failed = 0, cached = 0;
+  for (const t of days) {
+    const have = await S.get(`bars:${t.symbol}:${t.date}:${tf}`);
+    if (have) cached++;
+    else {
+      try { await fetchBars(t.symbol, t.date, tf); } catch (e) { failed++; if (e.message === 'nokey' || e.status === 401 || e.status === 403) { onProgress({ done, total: days.length, failed, cached, error: errorText(e) }); return; } }
+      await new Promise((r) => setTimeout(r, 350));
+    }
+    done++;
+    onProgress({ done, total: days.length, failed, cached });
+  }
+}

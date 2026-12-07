@@ -1,0 +1,574 @@
+import * as C from './core.js';
+import * as S from './store.js';
+import { lineChart } from './charts.js';
+import { mountReplay, prefetchAll, getKeys, setKeys } from './replay.js';
+
+// ---------- State ----------
+
+const state = {
+  fills: [],
+  manual: [],
+  tags: {},
+  settings: { patterns: C.DEFAULT_PATTERNS, mappings: {} },
+};
+let trades = [];
+const ui = { period: 'all', account: 'all', calMonth: null };
+
+async function load() {
+  const saved = await S.get('state');
+  if (saved) Object.assign(state, saved, { settings: { ...state.settings, ...(saved.settings || {}) } });
+  const u = await S.get('ui');
+  if (u) Object.assign(ui, u, { calMonth: null });
+  recompute();
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+}
+async function save() {
+  recompute();
+  await S.set('state', state);
+}
+function recompute() {
+  trades = C.buildTrades(state.fills).concat(state.manual.map(C.manualToTrade));
+  trades.sort((a, b) => (a.entryTime < b.entryTime ? -1 : 1));
+}
+const isPaper = (t) => t.source === 'tv_paper' || (t.manual && state.manual.find((m) => m.id === t.id)?.account === 'paper');
+
+function filtered() {
+  const now = new Date();
+  const today = isoDate(now);
+  let from = '';
+  if (ui.period === 'ytd') from = `${now.getFullYear()}-01-01`;
+  else if (ui.period === 'month') from = today.slice(0, 8) + '01';
+  else if (ui.period === '90' || ui.period === '30') from = isoDate(new Date(now - +ui.period * 864e5));
+  return trades.filter((t) => (!from || t.date >= from)
+    && (ui.account === 'all' || (ui.account === 'paper') === isPaper(t)));
+}
+
+// ---------- Formatting ----------
+
+const isoDate = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const money = (v, sign = true) => {
+  if (v == null || isNaN(v)) return '–';
+  const s = Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return (v < 0 ? '−$' : sign && v > 0 ? '+$' : '$') + s;
+};
+const moneyShort = (v) => {
+  const a = Math.abs(v);
+  const s = a >= 10000 ? (a / 1000).toFixed(0) + 'k' : a >= 1000 ? (a / 1000).toFixed(1) + 'k' : a.toFixed(0);
+  return (v < 0 ? '−$' : v > 0 ? '+$' : '$') + s;
+};
+const pct = (v) => (v == null ? '–' : (v * 100).toFixed(0) + '%');
+const num = (v, d = 2) => (v == null || isNaN(v) ? '–' : v.toFixed(d));
+const cls = (v) => (v > 0 ? 'pos' : v < 0 ? 'neg' : '');
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmtDate = (iso) => new Date(iso.slice(0, 10) + 'T12:00:00').toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+const fmtTime = (iso) => iso ? iso.slice(11, 16) : '';
+const patternLabel = (p) => (p ? p.replace(' / ', ' › ') : '');
+
+// ---------- Router ----------
+
+const view = document.getElementById('view');
+const titleEl = document.getElementById('title');
+const filtersEl = document.getElementById('filters');
+
+function route() {
+  const h = location.hash.slice(1) || 'dash';
+  const [path, query] = h.split('?');
+  const params = new URLSearchParams(query || '');
+  const [name, arg] = path.split('/');
+  document.querySelectorAll('.tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === (name === 'trade' ? 'trades' : name === 'import' || name === 'add' ? 'more' : name)));
+  const views = { dash, patterns, calendar, trades: tradeList, trade: tradeDetail, more, import: importView, add: addTrade };
+  const fn = views[name] || dash;
+  filtersEl.style.display = ['dash', 'patterns', 'calendar', 'trades'].includes(name) || !views[name] ? '' : 'none';
+  view.innerHTML = '';
+  window.scrollTo(0, 0);
+  fn(arg && decodeURIComponent(arg), params);
+}
+window.addEventListener('hashchange', route);
+for (const id of ['period', 'account']) {
+  const el = document.getElementById('f-' + id);
+  el.addEventListener('change', () => { ui[id] = el.value; S.set('ui', { period: ui.period, account: ui.account }); route(); });
+}
+
+function setTitle(t) { titleEl.textContent = t; document.title = t + ' · Trade Review'; }
+function html(s) { view.insertAdjacentHTML('beforeend', s); }
+
+// ---------- Dashboard ----------
+
+function statTile(k, v, s, c = '') {
+  return `<div class="stat"><div class="k">${k}</div><div class="v ${c}">${v}</div>${s ? `<div class="s">${s}</div>` : ''}</div>`;
+}
+
+function dash() {
+  setTitle('Dashboard');
+  const list = filtered();
+  if (!trades.length) return emptyState();
+  const st = C.summarize(list, state.tags);
+  const untagged = list.filter((t) => !t.open && !state.tags[t.id]?.pattern).length;
+  html(`
+    <div class="card">
+      <h2>Net P/L · ${st.count} closed trade${st.count === 1 ? '' : 's'}</h2>
+      <div class="hero ${cls(st.total)}">${money(st.total)}</div>
+      <div class="small muted">${st.wins} wins · ${st.losses} losses${st.breakeven ? ` · ${st.breakeven} flat` : ''} · fees ${money(st.fees, false)}</div>
+    </div>
+    <div class="grid">
+      ${statTile('Win rate', pct(st.winRate), `${st.wins}W / ${st.losses}L`)}
+      ${statTile('Avg P/L per trade', money(st.avgPnl), '', cls(st.avgPnl))}
+      ${statTile('Avg planned R:R', st.avgPlannedRR == null ? '–' : '1 : ' + num(st.avgPlannedRR, 2), `${st.rrCount} trades with stop + target`)}
+      ${statTile('Avg realized R', st.avgR == null ? '–' : num(st.avgR, 2) + 'R', `${st.rCount} trades with a stop`, cls(st.avgR))}
+      ${statTile('Avg win', money(st.avgWin), '', 'pos')}
+      ${statTile('Avg loss', money(st.avgLoss), '', 'neg')}
+      ${statTile('Win/loss size', st.payoff == null ? '–' : num(st.payoff, 2) + 'x', 'avg win ÷ avg loss')}
+      ${statTile('Profit factor', st.profitFactor == null ? '–' : num(st.profitFactor, 2), 'gross win ÷ gross loss')}
+    </div>
+    <div class="spacer"></div>
+    ${untagged ? `<a class="card row between" href="#trades?untagged=1" style="text-decoration:none;color:inherit"><span><span class="badge warn">${untagged}</span> trade${untagged === 1 ? '' : 's'} without a pattern</span><span class="muted">Tag ›</span></a>` : ''}
+    <div class="card"><h2>Equity curve (cumulative net P/L)</h2><div id="eq" class="chart"></div></div>
+  `);
+  const series = C.equitySeries(list);
+  if (series.length) {
+    lineChart(document.getElementById('eq'), series.map((p, i) => ({ x: i + 1, y: p.value, label: p.time, trade: p.trade })), {
+      xLabel: (p) => p.label.slice(5, 10),
+      tip: (p) => `<b>${money(p.y)}</b> cumulative<br>${esc(p.trade.symbol)} ${p.trade.side} · <span class="${cls(p.trade.pnl)}">${money(p.trade.pnl)}</span><br><span class="muted">${fmtDate(p.label)} · trade #${p.x}</span>`,
+      onTap: (p) => (location.hash = '#trade/' + encodeURIComponent(p.trade.id)),
+    });
+  } else document.getElementById('eq').innerHTML = '<div class="muted small">No closed trades in this period.</div>';
+}
+
+function emptyState() {
+  html(`<div class="empty-state">
+    <p style="font-size:40px;margin:0">📈</p>
+    <h3>No trades yet</h3>
+    <p>Import a CSV from TradingView Paper Trading, TradeZero or Cobra, or add a trade by hand.</p>
+    <p><a class="btn" href="#import">Import trades</a> <a class="btn secondary" href="#add">Add a trade</a></p>
+  </div>`);
+}
+
+// ---------- Patterns ----------
+
+function miniStats(st) {
+  return `<div class="mini">
+    <div><div class="k">Trades</div><div class="v">${st.count}</div></div>
+    <div><div class="k">Win rate</div><div class="v">${pct(st.winRate)}</div></div>
+    <div><div class="k">Avg P/L</div><div class="v ${cls(st.avgPnl)}">${money(st.avgPnl)}</div></div>
+    <div><div class="k">Planned R:R</div><div class="v">${st.avgPlannedRR == null ? '–' : '1:' + num(st.avgPlannedRR, 1)}</div></div>
+    <div><div class="k">Realized R</div><div class="v ${cls(st.avgR)}">${st.avgR == null ? '–' : num(st.avgR, 2) + 'R'}</div></div>
+    <div><div class="k">Total</div><div class="v ${cls(st.total)}">${money(st.total)}</div></div>
+  </div>`;
+}
+
+function patterns() {
+  setTitle('Patterns');
+  if (!trades.length) return emptyState();
+  const list = filtered();
+  const { groups, untagged } = C.byPattern(list, state.tags, state.settings.patterns);
+  for (const g of groups) {
+    html(`<div class="card">
+      <a href="#trades?group=${encodeURIComponent(g.group)}" style="color:inherit;text-decoration:none"><h3>${esc(g.group)} ›</h3></a>
+      ${miniStats(g.stats)}
+      ${g.subs.map((s) => `<div class="sub"><a href="#trades?pattern=${encodeURIComponent(s.key)}" style="color:inherit;text-decoration:none"><h4>${esc(s.name)} <span class="muted">›</span></h4></a>${miniStats(s.stats)}</div>`).join('')}
+    </div>`);
+  }
+  if (untagged.count) html(`<div class="card"><a href="#trades?untagged=1" style="color:inherit;text-decoration:none"><h3>No pattern yet ›</h3></a>${miniStats(untagged)}</div>`);
+  html(`<p class="small muted">Planned R:R = distance to target ÷ distance to stop. Realized R = net P/L ÷ (shares × distance to stop). Both need the stop (and target) entered on the trade.</p>`);
+}
+
+// ---------- Calendar ----------
+
+function calendar() {
+  setTitle('Calendar');
+  const list = filtered();
+  const days = C.dailyPnl(list);
+  if (!ui.calMonth) {
+    const last = Object.keys(days).sort().pop();
+    ui.calMonth = (last || isoDate(new Date())).slice(0, 7);
+  }
+  const [y, m] = ui.calMonth.split('-').map(Number);
+  const first = new Date(y, m - 1, 1);
+  const nDays = new Date(y, m, 0).getDate();
+  const monthDays = Object.entries(days).filter(([d]) => d.startsWith(ui.calMonth));
+  const monthTotal = monthDays.reduce((s, [, v]) => s + v.pnl, 0);
+  const greenDays = monthDays.filter(([, v]) => v.pnl > 0).length;
+  const maxAbs = Math.max(1, ...monthDays.map(([, v]) => Math.abs(v.pnl)));
+  const today = isoDate(new Date());
+  let cells = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => `<div class="dow">${d}</div>`).join('');
+  for (let i = 0; i < first.getDay(); i++) cells += '<div class="day empty"></div>';
+  for (let d = 1; d <= nDays; d++) {
+    const iso = `${ui.calMonth}-${String(d).padStart(2, '0')}`;
+    const v = days[iso];
+    let style = '';
+    if (v && v.pnl !== 0) {
+      const a = 12 + Math.round(38 * Math.min(1, Math.abs(v.pnl) / maxAbs));
+      style = `background:color-mix(in srgb, var(${v.pnl > 0 ? '--pos-fill' : '--neg-fill'}) ${a}%, var(--surface-2))`;
+    }
+    const inner = `<span class="d">${d}</span>${v ? `<span class="p ${cls(v.pnl)}">${moneyShort(v.pnl)}</span><span class="n">${v.count} trade${v.count > 1 ? 's' : ''}</span>` : ''}`;
+    cells += v
+      ? `<a class="day${iso === today ? ' today' : ''}" style="${style}" href="#trades?day=${iso}" aria-label="${iso}: ${money(v.pnl)}, ${v.count} trades">${inner}</a>`
+      : `<div class="day${iso === today ? ' today' : ''}">${inner}</div>`;
+  }
+  html(`<div class="card">
+    <div class="cal-head">
+      <button class="secondary" id="prev" aria-label="Previous month">‹</button>
+      <div style="text-align:center"><b>${first.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}</b><br>
+      <span class="${cls(monthTotal)}" style="font-weight:700">${money(monthTotal)}</span> <span class="small muted">· ${monthDays.length} days traded · ${greenDays} green</span></div>
+      <button class="secondary" id="next" aria-label="Next month">›</button>
+    </div>
+    <div class="cal">${cells}</div>
+    <div class="spacer"></div>
+    <div class="legend"><span><i style="background:var(--pos-fill)"></i>Profit day</span><span><i style="background:var(--neg-fill)"></i>Loss day</span><span>Stronger color = bigger day</span></div>
+  </div>`);
+  const shift = (k) => { const d = new Date(y, m - 1 + k, 1); ui.calMonth = isoDate(d).slice(0, 7); route(); };
+  document.getElementById('prev').onclick = () => shift(-1);
+  document.getElementById('next').onclick = () => shift(1);
+}
+
+// ---------- Trade list ----------
+
+function patternOptions(selected, { includeEmpty = true } = {}) {
+  let o = includeEmpty ? `<option value="">— Choose pattern —</option>` : '';
+  for (const g of state.settings.patterns) {
+    if (!g.items.length) o += `<option value="${esc(g.group)}" ${selected === g.group ? 'selected' : ''}>${esc(g.group)}</option>`;
+    else {
+      o += `<optgroup label="${esc(g.group)}">`;
+      for (const it of g.items) { const v = g.group + ' / ' + it; o += `<option value="${esc(v)}" ${selected === v ? 'selected' : ''}>${esc(it)}</option>`; }
+      o += `</optgroup>`;
+    }
+  }
+  return o;
+}
+
+function tradeList(_, params) {
+  setTitle('Trades');
+  if (!trades.length) return emptyState();
+  let list = filtered();
+  let heading = '';
+  const day = params.get('day');
+  const pattern = params.get('pattern');
+  const group = params.get('group');
+  if (day) { list = list.filter((t) => (t.exitTime || t.entryTime).slice(0, 10) === day || t.date === day); heading = fmtDate(day); }
+  if (pattern) { list = list.filter((t) => state.tags[t.id]?.pattern === pattern); heading = patternLabel(pattern); }
+  if (group) { list = list.filter((t) => C.patternGroup(state.tags[t.id]?.pattern) === group); heading = group; }
+  if (params.get('untagged')) { list = list.filter((t) => !state.tags[t.id]?.pattern); heading = 'Trades without a pattern'; }
+  const q = params.get('q') || '';
+  if (q) list = list.filter((t) => t.symbol.includes(q.toUpperCase()));
+  list = list.slice().reverse();
+  const st = C.summarize(list, state.tags);
+  html(`<div class="row" style="margin-bottom:10px">
+      <input id="q" placeholder="Search ticker" value="${esc(q)}" style="flex:1" autocapitalize="characters">
+      <a class="btn secondary" href="#add">＋</a>
+    </div>
+    ${heading ? `<div class="row between" style="margin-bottom:8px"><b>${esc(heading)}</b><a href="#trades" class="small">Show all</a></div>` : ''}
+    <div class="small muted" style="margin-bottom:8px">${list.length} trades · <span class="${cls(st.total)}">${money(st.total)}</span> · win rate ${pct(st.winRate)}</div>
+    <div class="list">${list.map(tradeRow).join('') || '<div class="item muted">No trades match.</div>'}</div>`);
+  const qi = document.getElementById('q');
+  qi.addEventListener('change', () => { params.set('q', qi.value.trim()); location.hash = '#trades?' + params.toString(); });
+}
+
+function tradeRow(t) {
+  const tag = state.tags[t.id] || {};
+  return `<a class="item" href="#trade/${encodeURIComponent(t.id)}">
+    <div>
+      <div><span class="sym">${esc(t.symbol)}</span> <span class="badge">${t.side}</span> ${t.open ? '<span class="badge warn">open</span>' : ''}</div>
+      <div class="meta">${fmtDate(t.date)} · ${fmtTime(t.entryTime)} · ${t.qty} sh</div>
+      <div class="meta">${tag.pattern ? esc(patternLabel(tag.pattern)) : '<span class="badge warn">no pattern</span>'}</div>
+    </div>
+    <div class="amt ${cls(t.pnl)}">${t.open ? '–' : money(t.pnl)}</div>
+  </a>`;
+}
+
+// ---------- Trade detail ----------
+
+function tradeDetail(id) {
+  const t = trades.find((x) => x.id === id);
+  if (!t) { setTitle('Trade'); html('<div class="empty-state">Trade not found.</div>'); return; }
+  setTitle(`${t.symbol} · ${t.side}`);
+  const tag = state.tags[t.id] || {};
+  const m = C.tradeMetrics(t, tag);
+  const dur = t.exitTime ? Math.round((new Date(t.exitTime) - new Date(t.entryTime)) / 60000) : null;
+  html(`
+    <div class="card">
+      <div class="row between"><div><div class="small muted">${fmtDate(t.date)} · ${C.SOURCES[t.source] || t.source}</div>
+      <div class="hero ${cls(t.pnl)}">${t.open ? 'Open' : money(t.pnl)}</div></div>
+      <div style="text-align:right" class="small muted">${t.qty} shares<br>fees ${money(t.fees, false)}</div></div>
+      <div class="spacer"></div>
+      <div class="mini">
+        <div><div class="k">Entry</div><div class="v">${num(t.entryPrice, 4)}</div><div class="small muted">${fmtTime(t.entryTime)}</div></div>
+        <div><div class="k">Exit</div><div class="v">${t.exitPrice == null ? '–' : num(t.exitPrice, 4)}</div><div class="small muted">${fmtTime(t.exitTime)}</div></div>
+        <div><div class="k">Held</div><div class="v">${dur == null ? '–' : dur < 60 ? dur + ' min' : (dur / 60).toFixed(1) + ' h'}</div></div>
+        <div><div class="k">Planned R:R</div><div class="v">${m.plannedRR == null ? '–' : '1:' + num(m.plannedRR, 2)}</div></div>
+        <div><div class="k">Realized R</div><div class="v ${cls(m.realizedR)}">${m.realizedR == null ? '–' : num(m.realizedR, 2) + 'R'}</div></div>
+        <div><div class="k">Risk</div><div class="v">${m.risk == null ? '–' : money(m.risk, false)}</div></div>
+      </div>
+    </div>
+    <div class="card" id="chart-card">
+      <h2>Chart of the day</h2>
+      <a class="btn" href="${C.tradingViewUrl(t)}" target="_blank" rel="noopener">Open ${esc(t.symbol)} in TradingView</a>
+      <p class="small muted">To replay this day in TradingView: tap the Replay button (⏪), choose “Select date”, pick <b>${fmtDate(t.date)}</b>, then press play and set the speed.</p>
+      <div id="replay-slot"></div>
+    </div>
+    <div class="card form">
+      <h2>Your plan</h2>
+      <label>Pattern<select id="pattern">${patternOptions(tag.pattern)}</select></label>
+      <div class="two">
+        <label>Stop price<input id="stop" inputmode="decimal" value="${esc(tag.stop ?? '')}" placeholder="e.g. ${num(t.side === 'short' ? t.entryPrice * 1.05 : t.entryPrice * 0.95, 2)}"></label>
+        <label>Target price<input id="target" inputmode="decimal" value="${esc(tag.target ?? '')}" placeholder="e.g. ${num(t.side === 'short' ? t.entryPrice * 0.9 : t.entryPrice * 1.1, 2)}"></label>
+      </div>
+      <label>Notes<textarea id="notes" placeholder="What went well, what to fix…">${esc(tag.notes ?? '')}</textarea></label>
+      <div class="small muted" id="saved"></div>
+    </div>
+    ${t.fills.length ? `<div class="card"><h2>Fills</h2><div class="table-wrap"><table>
+      <tr><th>Time</th><th>Side</th><th>Qty</th><th>Price</th><th>Fees</th></tr>
+      ${t.fills.map((f) => `<tr><td>${fmtTime(f.time)}</td><td>${f.side}</td><td>${+f.qty.toFixed(4)}</td><td>${num(f.price, 4)}</td><td>${num(f.fees, 2)}</td></tr>`).join('')}
+    </table></div></div>` : ''}
+    ${t.manual ? '<button class="danger" id="del">Delete this trade</button>' : ''}
+  `);
+  const savedEl = document.getElementById('saved');
+  const persist = async () => {
+    const v = (id) => document.getElementById(id).value.trim();
+    const n = { pattern: v('pattern'), stop: v('stop').replace(',', '.'), target: v('target').replace(',', '.'), notes: document.getElementById('notes').value };
+    state.tags[t.id] = n;
+    await save();
+    const mm = C.tradeMetrics(t, n);
+    savedEl.textContent = 'Saved' + (mm.plannedRR != null ? ` · planned R:R 1:${num(mm.plannedRR, 2)}` : '') + (mm.realizedR != null ? ` · realized ${num(mm.realizedR, 2)}R` : '');
+  };
+  for (const id of ['pattern', 'stop', 'target', 'notes']) document.getElementById(id).addEventListener('change', persist);
+  const del = document.getElementById('del');
+  if (del) del.onclick = async () => {
+    if (!confirm('Delete this trade?')) return;
+    state.manual = state.manual.filter((x) => x.id !== t.id);
+    delete state.tags[t.id];
+    await save();
+    location.hash = '#trades';
+  };
+  mountReplay(document.getElementById('replay-slot'), t, new Proxy({}, { get: (_, k) => state.tags[t.id]?.[k] }), state.settings, save);
+}
+
+// ---------- More ----------
+
+function more() {
+  setTitle('More');
+  const standalone = window.navigator.standalone || matchMedia('(display-mode: standalone)').matches;
+  html(`
+    <div class="list">
+      <a class="item" href="#import"><div><b>Import trades (CSV)</b><div class="meta">TradingView Paper · TradeZero · Cobra · other</div></div><span>›</span></a>
+      <a class="item" href="#add"><div><b>Add a trade by hand</b></div><span>›</span></a>
+    </div>
+    <div class="spacer"></div>
+    <div class="card">
+      <h2>Backup</h2>
+      <p class="small muted">Your trades are stored only on this device. Save a backup file to iCloud Drive or Files now and then, and use it to move your journal to another device.</p>
+      <div class="row" style="flex-wrap:wrap"><button id="backup">Save backup</button><label class="btn secondary">Restore backup<input type="file" id="restore" accept=".json,application/json" hidden></label></div>
+      <div class="small muted" id="bmsg"></div>
+    </div>
+    <div class="card form" id="chartdata">
+      <h2>Chart data (for the in-app replay chart)</h2>
+      <p class="small muted">The chart of each trade day uses free 1–5 minute bars from Alpaca. Create a free account at <a href="https://alpaca.markets" target="_blank" rel="noopener">alpaca.markets</a>, open the Paper Trading dashboard, generate an API key, and paste the key ID and secret here. They stay on this device and are not included in backups.</p>
+      <label>API key ID<input id="akid" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+      <label>API secret<input id="aksec" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+      <label>Times in my imported files are in<select id="tz"><option value="ET">New York time (ET)</option><option value="local">This device's time zone</option></select></label>
+      <div class="row" style="flex-wrap:wrap"><button id="savekeys" class="secondary">Save</button><button id="prefetch" class="secondary">Save charts for offline</button></div>
+      <div class="small muted" id="kmsg"></div>
+    </div>
+    <div class="card form">
+      <h2>Patterns</h2>
+      <p class="small muted">One group per line. Put sub-patterns after a colon, separated by commas.</p>
+      <textarea id="pats" rows="5">${esc(state.settings.patterns.map((g) => g.group + (g.items.length ? ': ' + g.items.join(', ') : '')).join('\n'))}</textarea>
+      <button id="savepats" class="secondary">Save patterns</button>
+      <p class="small muted">Renaming a pattern here doesn't rename it on trades already tagged.</p>
+    </div>
+    ${standalone ? '' : `<div class="card"><h2>Install on iPhone / iPad</h2><p class="small">In Safari, tap the Share button, then <b>Add to Home Screen</b>. The app then opens full screen and works without internet.</p></div>`}
+    <div class="card">
+      <h2>Data</h2>
+      <p class="small muted">${state.fills.length} imported fills · ${state.manual.length} manual trades · ${trades.length} trades in total.</p>
+      <button class="danger" id="wipe">Delete all data on this device</button>
+    </div>
+    <p class="small muted" style="text-align:center">Trade Review · works offline</p>
+  `);
+  document.getElementById('backup').onclick = async () => {
+    const data = { app: 'trade-review', version: 1, exported: new Date().toISOString(), state };
+    const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
+    const name = `trade-review-backup-${isoDate(new Date())}.json`;
+    const file = new File([blob], name, { type: 'application/json' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      try { await navigator.share({ files: [file], title: name }); return; } catch (e) { if (e.name === 'AbortError') return; }
+    }
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = name; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  };
+  document.getElementById('restore').onchange = async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    try {
+      const data = JSON.parse(await f.text());
+      if (data.app !== 'trade-review' || !data.state) throw new Error('Not a Trade Review backup');
+      if (!confirm(`Replace the data on this device with the backup from ${data.exported?.slice(0, 10)}?`)) return;
+      Object.assign(state, data.state);
+      await save();
+      document.getElementById('bmsg').textContent = 'Backup restored.';
+    } catch (err) { document.getElementById('bmsg').textContent = 'Could not restore: ' + err.message; }
+  };
+  getKeys().then((k) => { if (k) { document.getElementById('akid').value = k.id; document.getElementById('aksec').value = k.secret; } });
+  document.getElementById('tz').value = state.settings.tz || 'ET';
+  const kmsg = document.getElementById('kmsg');
+  document.getElementById('savekeys').onclick = async () => {
+    const id = document.getElementById('akid').value.trim();
+    const secret = document.getElementById('aksec').value.trim();
+    await setKeys(id && secret ? { id, secret } : null);
+    state.settings.tz = document.getElementById('tz').value;
+    await save();
+    kmsg.textContent = id && secret ? 'Saved. Open any trade to see its chart.' : 'Key removed.';
+  };
+  document.getElementById('prefetch').onclick = async (e) => {
+    e.target.disabled = true;
+    const tf = state.settings.chartTf || '5';
+    kmsg.textContent = 'Starting…';
+    await prefetchAll(trades, tf, (p) => {
+      kmsg.innerHTML = p.error ? p.error : `Saved ${p.done} of ${p.total} trade days (${tf}-min bars)${p.failed ? `, ${p.failed} failed` : ''}.`;
+    });
+    e.target.disabled = false;
+  };
+  document.getElementById('savepats').onclick = async () => {
+    const lines = document.getElementById('pats').value.split('\n').map((l) => l.trim()).filter(Boolean);
+    state.settings.patterns = lines.map((l) => {
+      const [g, rest] = l.split(/:(.*)/s);
+      return { group: g.trim(), items: (rest || '').split(',').map((s) => s.trim()).filter(Boolean) };
+    });
+    await save();
+    route();
+  };
+  document.getElementById('wipe').onclick = async () => {
+    if (!confirm('Delete every trade, tag and setting on this device? Save a backup first if unsure.')) return;
+    state.fills = []; state.manual = []; state.tags = {};
+    state.settings = { patterns: C.DEFAULT_PATTERNS, mappings: {} };
+    await save();
+    route();
+  };
+}
+
+// ---------- Import ----------
+
+function importView() {
+  setTitle('Import');
+  html(`
+    <div class="card">
+      <h2>1. Export from your platform</h2>
+      <details><summary><b>TradingView Paper Trading</b></summary><p class="small">On a computer, open the Paper Trading panel under the chart, go to <b>Order History</b>, open the column settings and turn on all columns, then use the download icon (top-right of the table) and pick Order history.</p></details>
+      <details><summary><b>TradeZero</b></summary><p class="small">On the TradeZero website: My Account › Account Overview › Trades, choose the dates, Search, then Excel. If the file is .xlsx, open it in Numbers and Export To › CSV.</p></details>
+      <details><summary><b>Cobra Trading</b></summary><p class="small">On the Cobra client portal: Account › Activity, choose the dates, then Excel Export. Save it as CSV if needed. A DAS Trader “Trades” export also works.</p></details>
+      <p class="small muted">Re-importing the same file is safe: fills already in the app are skipped.</p>
+    </div>
+    <div class="card form">
+      <h2>2. Choose the file</h2>
+      <input type="file" id="file" accept=".csv,.txt,text/csv">
+      <div id="mapping"></div>
+    </div>`);
+  document.getElementById('file').onchange = async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    const buf = new Uint8Array(await f.slice(0, 4).arrayBuffer());
+    const box = document.getElementById('mapping');
+    if (buf[0] === 0x50 && buf[1] === 0x4b) { box.innerHTML = `<p class="neg">This is an Excel (.xlsx) file. Open it in Numbers or Excel and export it as CSV, then choose the CSV here.</p>`; return; }
+    const parsed = C.parseCSV(await f.text());
+    if (!parsed.headers.length) { box.innerHTML = '<p class="neg">The file looks empty.</p>'; return; }
+    showMapping(box, parsed, f.name);
+  };
+}
+
+function showMapping(box, parsed, fileName) {
+  const sig = parsed.headers.join('|').toLowerCase();
+  const remembered = state.settings.mappings[sig];
+  const mapping = remembered ? { ...remembered.mapping } : C.guessMapping(parsed.headers, parsed.rows[0]);
+  let source = remembered ? remembered.source : C.guessSource(parsed.headers);
+  const colOpts = (sel) => `<option value="-1">—</option>` + parsed.headers.map((h, i) => `<option value="${i}" ${sel === i ? 'selected' : ''}>${esc(h || `Column ${i + 1}`)}</option>`).join('');
+  box.innerHTML = `
+    <h2>3. Check the columns</h2>
+    <p class="small muted">${esc(fileName)} · ${parsed.rows.length} rows. I matched the columns automatically; fix any that look wrong.</p>
+    <label>Account / platform<select id="src">${Object.entries(C.SOURCES).filter(([k]) => k !== 'manual').map(([k, v]) => `<option value="${k}" ${k === source ? 'selected' : ''}>${v}${k === 'tv_paper' ? ' (paper)' : ' (live)'}</option>`).join('')}</select></label>
+    ${C.FIELDS.map((f) => `<label>${f.label}<select data-f="${f.id}">${colOpts(mapping[f.id] ?? -1)}</select></label>`).join('')}
+    <label>Fee columns (added together)<div class="small" id="feecols">${parsed.headers.map((h, i) => `<label style="display:inline-flex;gap:4px;margin-right:10px;align-items:center"><input type="checkbox" value="${i}" ${mapping.fees?.includes(i) ? 'checked' : ''} style="min-height:auto;width:auto">${esc(h)}</label>`).join('')}</div></label>
+    <div id="preview"></div>
+    <button id="go">Import</button>
+    <div id="result"></div>`;
+  const read = () => {
+    box.querySelectorAll('select[data-f]').forEach((s) => (mapping[s.dataset.f] = +s.value));
+    mapping.fees = [...box.querySelectorAll('#feecols input:checked')].map((c) => +c.value);
+    source = box.querySelector('#src').value;
+  };
+  const preview = () => {
+    read();
+    const { fills, skipped } = C.rowsToFills(parsed.rows, mapping, source);
+    const tr = C.buildTrades(fills);
+    box.querySelector('#preview').innerHTML = `<div class="note">${fills.length} fills → ${tr.length} trades${skipped.length ? `, ${skipped.length} rows skipped (${esc(skipped.slice(0, 3).map((s) => `row ${s.row}: ${s.reason}`).join('; '))}${skipped.length > 3 ? '…' : ''})` : ''}.</div>
+      ${fills.length ? `<div class="table-wrap"><table><tr><th>Time</th><th>Symbol</th><th>Side</th><th>Qty</th><th>Price</th><th>Fees</th></tr>${fills.slice(0, 5).map((f) => `<tr><td>${f.time.replace('T', ' ')}</td><td>${esc(f.symbol)}</td><td>${f.side}</td><td>${f.qty}</td><td>${f.price}</td><td>${f.fees.toFixed(2)}</td></tr>`).join('')}</table></div>` : ''}`;
+    box.querySelector('#go').disabled = !fills.length;
+    return fills;
+  };
+  box.addEventListener('change', preview);
+  preview();
+  box.querySelector('#go').onclick = async () => {
+    const fills = preview();
+    const have = new Set(state.fills.map((f) => f.key));
+    const fresh = fills.filter((f) => !have.has(f.key));
+    state.fills.push(...fresh);
+    state.settings.mappings[sig] = { mapping: { ...mapping }, source };
+    await save();
+    box.querySelector('#result').innerHTML = `<p class="pos"><b>Imported ${fresh.length} new fills</b>${fills.length - fresh.length ? ` (${fills.length - fresh.length} already in the app)` : ''}.</p><p><a class="btn" href="#trades?untagged=1">Tag patterns and stops</a></p>`;
+  };
+}
+
+// ---------- Manual trade ----------
+
+function addTrade() {
+  setTitle('Add a trade');
+  const now = new Date();
+  const local = `${isoDate(now)}T09:30`;
+  html(`<div class="card form">
+    <div class="two">
+      <label>Ticker<input id="sym" autocapitalize="characters" placeholder="ABCD"></label>
+      <label>Direction<select id="side"><option value="short">Short</option><option value="long">Long</option></select></label>
+    </div>
+    <div class="two">
+      <label>Entry time<input id="et" type="datetime-local" value="${local}"></label>
+      <label>Exit time<input id="xt" type="datetime-local" value="${local}"></label>
+    </div>
+    <div class="two">
+      <label>Avg entry price<input id="ep" inputmode="decimal"></label>
+      <label>Avg exit price<input id="xp" inputmode="decimal"></label>
+    </div>
+    <div class="two">
+      <label>Shares<input id="qty" inputmode="numeric"></label>
+      <label>Fees ($)<input id="fees" inputmode="decimal" value="0"></label>
+    </div>
+    <label>Account<select id="acct"><option value="paper">Paper</option><option value="live">Live</option></select></label>
+    <label>Pattern<select id="pattern">${patternOptions('')}</select></label>
+    <div class="two">
+      <label>Stop price<input id="stop" inputmode="decimal"></label>
+      <label>Target price<input id="target" inputmode="decimal"></label>
+    </div>
+    <label>Notes<textarea id="notes"></textarea></label>
+    <button id="save">Save trade</button>
+    <div id="err" class="neg small"></div>
+  </div>`);
+  document.getElementById('save').onclick = async () => {
+    const v = (id) => document.getElementById(id).value.trim().replace(',', '.');
+    const m = {
+      id: 'm_' + Date.now().toString(36), symbol: v('sym').toUpperCase(), side: v('side'), account: v('acct'),
+      entryTime: v('et').length === 16 ? v('et') + ':00' : v('et'), exitTime: v('xt').length === 16 ? v('xt') + ':00' : v('xt'),
+      entryPrice: +v('ep'), exitPrice: +v('xp'), qty: +v('qty'), fees: +v('fees') || 0,
+    };
+    if (!m.symbol || !(m.entryPrice > 0) || !(m.exitPrice > 0) || !(m.qty > 0) || !m.entryTime) {
+      document.getElementById('err').textContent = 'Please fill ticker, entry time, prices and shares.'; return;
+    }
+    state.manual.push(m);
+    state.tags[m.id] = { pattern: v('pattern'), stop: v('stop'), target: v('target'), notes: document.getElementById('notes').value };
+    await save();
+    location.hash = '#trade/' + encodeURIComponent(m.id);
+  };
+}
+
+// ---------- Boot ----------
+
+load().then(() => {
+  document.getElementById('f-period').value = ui.period;
+  document.getElementById('f-account').value = ui.account;
+  route();
+});
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});

@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Trade Review">
+<meta name="theme-color" content="#0b0b0b" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f9f9f9" media="(prefers-color-scheme: light)">
+<title>Trade Review</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="top">
+  <h1 id="title">Dashboard</h1>
+  <div class="filters" id="filters">
+    <select id="f-period" aria-label="Period">
+      <option value="all">All time</option>
+      <option value="ytd">This year</option>
+      <option value="90">Last 90 days</option>
+      <option value="30">Last 30 days</option>
+      <option value="month">This month</option>
+    </select>
+    <select id="f-account" aria-label="Account">
+      <option value="all">All accounts</option>
+      <option value="paper">Paper</option>
+      <option value="live">Live</option>
+    </select>
+  </div>
+</header>
+<main id="view"></main>
+<nav class="tabs" id="tabs">
+  <a href="#dash" data-tab="dash"><span class="ic">◧</span>Dashboard</a>
+  <a href="#patterns" data-tab="patterns"><span class="ic">◈</span>Patterns</a>
+  <a href="#calendar" data-tab="calendar"><span class="ic">▦</span>Calendar</a>
+  <a href="#trades" data-tab="trades"><span class="ic">☰</span>Trades</a>
+  <a href="#more" data-tab="more"><span class="ic">⋯</span>More</a>
+</nav>
+<div id="tip" class="tip" hidden></div>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
