@@ -1,5 +1,5 @@
 // Offline cache for the app shell. Bump VERSION on every release.
-const VERSION = 'tr-v6';
+const VERSION = 'tr-v7';
 const ASSETS = [
   './', './index.html', './styles.css', './manifest.webmanifest',
   './js/app.js', './js/core.js', './js/store.js', './js/charts.js', './js/replay.js', './js/sync.js', './js/firebase-config.js', './vendor/firebase.mjs',
