@@ -179,7 +179,7 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings) {
     stat.textContent = 'Loading chart…';
     let res;
     try { res = await fetchBars(trade.symbol, trade.date, tf); }
-    catch (e) { stat.innerHTML = errorText(e); if (chart) { chart.remove(); chart = null; } box.style.display = 'none'; return; }
+    catch (e) { stat.innerHTML = `<div class="note">${errorText(e)}</div>`; slot.querySelectorAll('button,select,#blind').forEach((x) => (x.disabled = true)); if (chart) { chart.remove(); chart = null; } box.style.display = 'none'; return; }
     box.style.display = '';
     data = res.bars.map((b) => ({ time: toChartTime(new Date(b.t)), open: b.o, high: b.h, low: b.l, close: b.c, v: b.v }));
     if (!data.length) { stat.textContent = 'Alpaca has no bars for this ticker and day.'; box.style.display = 'none'; return; }

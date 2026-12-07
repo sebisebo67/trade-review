@@ -1,5 +1,5 @@
 // Offline cache for the app shell. Bump VERSION on every release.
-const VERSION = 'tr-v1';
+const VERSION = 'tr-v2';
 const ASSETS = [
   './', './index.html', './styles.css', './manifest.webmanifest',
   './js/app.js', './js/core.js', './js/store.js', './js/charts.js', './js/replay.js',

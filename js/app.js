@@ -300,10 +300,11 @@ function tradeDetail(id) {
       </div>
     </div>
     <div class="card" id="chart-card">
-      <h2>Chart of the day</h2>
-      <a class="btn" href="${C.tradingViewUrl(t)}" target="_blank" rel="noopener">Open ${esc(t.symbol)} in TradingView</a>
-      <p class="small muted">To replay this day in TradingView: tap the Replay button (⏪), choose “Select date”, pick <b>${fmtDate(t.date)}</b>, then press play and set the speed.</p>
+      <h2>Chart of the day · replay</h2>
       <div id="replay-slot"></div>
+      <div class="spacer"></div>
+      <a class="btn secondary" href="${C.tradingViewUrl(t)}" target="_blank" rel="noopener">Open ${esc(t.symbol)} in TradingView</a>
+      <p class="small muted">To replay this day in TradingView instead: tap the Replay button (⏪), choose “Select date”, pick <b>${fmtDate(t.date)}</b>, then press play.</p>
     </div>
     <div class="card form">
       <h2>Your plan</h2>
