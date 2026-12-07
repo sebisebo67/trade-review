@@ -152,7 +152,7 @@ export async function push(state, { removeMissing = true } = {}) {
   if (removeMissing) for (const id of Object.keys(cloud.library)) if (!localLib.has(id)) libUpd[id] = fb.deleteField();
   if (Object.keys(libUpd).length) { batch.set(fb.doc(db, `${base}/meta/library`), { l: libUpd }, { merge: true }); n++; }
   // settings (whole doc)
-  const s = clean({ patterns: state.settings.patterns, mappings: state.settings.mappings || {}, tz: state.settings.tz || 'ET', chartTf: state.settings.chartTf || '5' });
-  if (!same(cloud.settings && { patterns: cloud.settings.patterns, mappings: cloud.settings.mappings || {}, tz: cloud.settings.tz || 'ET', chartTf: cloud.settings.chartTf || '5' }, s)) { batch.set(fb.doc(db, `${base}/meta/settings`), s); n++; }
+  const s = clean({ patterns: state.settings.patterns, mappings: state.settings.mappings || {}, tz: state.settings.tz || 'ET', chartTf: state.settings.chartTf || '5', fees: state.settings.fees || null });
+  if (!same(cloud.settings && { patterns: cloud.settings.patterns, mappings: cloud.settings.mappings || {}, tz: cloud.settings.tz || 'ET', chartTf: cloud.settings.chartTf || '5', fees: cloud.settings.fees || null }, s)) { batch.set(fb.doc(db, `${base}/meta/settings`), s); n++; }
   if (n) await batch.commit();
 }

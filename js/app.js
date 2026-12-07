@@ -85,8 +85,9 @@ function onSyncStatus(st, detail) {
 function recompute() {
   trades = C.buildTrades(state.fills).concat(state.manual.map(C.manualToTrade));
   trades.sort((a, b) => (a.entryTime < b.entryTime ? -1 : 1));
+  C.applyCosts(trades, state.tags, state.settings.fees);
 }
-const isPaper = (t) => t.source === 'tv_paper' || (t.manual && state.manual.find((m) => m.id === t.id)?.account === 'paper');
+const isPaper = (t) => t.source === 'tv_paper' || t.account === 'paper';
 
 function filtered() {
   const now = new Date();
@@ -165,7 +166,8 @@ function dash() {
     <div class="card">
       <h2>Net P/L · ${st.count} closed trade${st.count === 1 ? '' : 's'}</h2>
       <div class="hero ${cls(st.total)}">${money(st.total)}</div>
-      <div class="small muted">${st.wins} wins · ${st.losses} losses${st.breakeven ? ` · ${st.breakeven} flat` : ''} · fees ${money(st.fees, false)}</div>
+      <div class="small muted">${st.wins} wins · ${st.losses} losses${st.breakeven ? ` · ${st.breakeven} flat` : ''}</div>
+      <div class="small muted">Gross ${money(st.gross)} · fees ${money(-st.fees)}${st.simulatedFees ? ' <a href="#more" title="Some fees are estimates">(incl. estimates)</a>' : ''}</div>
     </div>
     <div class="grid">
       ${statTile('Win rate', pct(st.winRate), `${st.wins}W / ${st.losses}L`)}
@@ -346,7 +348,7 @@ function tradeDetail(id) {
     <div class="card">
       <div class="row between"><div><div class="small muted">${fmtDate(t.date)} · ${C.SOURCES[t.source] || t.source}</div>
       <div class="hero ${cls(t.pnl)}">${t.open ? 'Open' : money(t.pnl)}</div></div>
-      <div style="text-align:right" class="small muted">${t.qty} shares<br>fees ${money(t.fees, false)}</div></div>
+      <div style="text-align:right" class="small muted">${t.qty} shares<br>gross ${money(t.gross)}<br>fees ${money(-t.totalFees)}</div></div>
       <div class="spacer"></div>
       <div class="mini">
         <div><div class="k">Entry</div><div class="v">${num(t.entryPrice, 4)}</div><div class="small muted">${fmtTime(t.entryTime)}</div></div>
@@ -371,9 +373,14 @@ function tradeDetail(id) {
         <label>Stop price<input id="stop" inputmode="decimal" value="${esc(tag.stop ?? '')}" placeholder="e.g. ${num(t.side === 'short' ? t.entryPrice * 1.05 : t.entryPrice * 0.95, 2)}"></label>
         <label>Target price<input id="target" inputmode="decimal" value="${esc(tag.target ?? '')}" placeholder="e.g. ${num(t.side === 'short' ? t.entryPrice * 0.9 : t.entryPrice * 1.1, 2)}"></label>
       </div>
+      ${t.side === 'short' ? `<div class="two">
+        <label>Locate cost ($ total)<input id="locate" inputmode="decimal" value="${esc(tag.locate ?? '')}" placeholder="estimate ${num(t.qty * { ...C.DEFAULT_FEES, ...(state.settings.fees || {}) }.locatePerShare, 2)}"></label>
+        <label>Borrow fee ($ total)<input id="borrow" inputmode="decimal" value="${esc(tag.borrow ?? '')}" placeholder="${t.costs.nights ? 'estimate by rate' : 'day trade: 0'}"></label>
+      </div>` : ''}
       <label>Notes<textarea id="notes" placeholder="What went well, what to fix…">${esc(tag.notes ?? '')}</textarea></label>
       <div class="small muted" id="saved"></div>
     </div>
+    <div class="card" id="costs"></div>
     ${t.fills.length ? `<div class="card"><h2>Fills</h2><div class="table-wrap"><table>
       <tr><th>Time</th><th>Side</th><th>Qty</th><th>Price</th><th>Fees</th></tr>
       ${t.fills.map((f) => `<tr><td>${fmtTime(f.time)}</td><td>${f.side}</td><td>${+f.qty.toFixed(4)}</td><td>${num(f.price, 4)}</td><td>${num(f.fees, 2)}</td></tr>`).join('')}
@@ -385,13 +392,16 @@ function tradeDetail(id) {
   const savedEl = document.getElementById('saved');
   const persist = async () => {
     const v = (id) => document.getElementById(id).value.trim();
-    const n = { pattern: v('pattern'), stop: v('stop').replace(',', '.'), target: v('target').replace(',', '.'), notes: document.getElementById('notes').value };
+    const opt = (id) => (document.getElementById(id) ? v(id).replace(',', '.') : '');
+    const n = { pattern: v('pattern'), stop: v('stop').replace(',', '.'), target: v('target').replace(',', '.'), locate: opt('locate'), borrow: opt('borrow'), notes: document.getElementById('notes').value };
     state.tags[t.id] = n;
     await save();
     const mm = C.tradeMetrics(t, n);
+    renderCosts(trades.find((x) => x.id === t.id) || t);
     savedEl.textContent = 'Saved' + (mm.plannedRR != null ? ` · planned R:R 1:${num(mm.plannedRR, 2)}` : '') + (mm.realizedR != null ? ` · realized ${num(mm.realizedR, 2)}R` : '');
   };
-  for (const id of ['pattern', 'stop', 'target', 'notes']) document.getElementById(id).addEventListener('change', persist);
+  for (const id of ['pattern', 'stop', 'target', 'notes', 'locate', 'borrow']) document.getElementById(id)?.addEventListener('change', persist);
+  renderCosts(t);
   const del = document.getElementById('del');
   if (del) del.onclick = async () => {
     if (!confirm('Delete this trade?')) return;
@@ -430,6 +440,7 @@ function more() {
       <div class="row" style="flex-wrap:wrap"><button id="savekeys" class="secondary">Save</button><button id="prefetch" class="secondary">Save charts for offline</button></div>
       <div class="small muted" id="kmsg"></div>
     </div>
+    <div class="card form" id="feecard"></div>
     <div class="card form" id="pated"></div>
     ${standalone ? '' : `<div class="card"><h2>Install on iPhone / iPad</h2><p class="small">In Safari, tap the Share button, then <b>Add to Home Screen</b>. The app then opens full screen and works without internet.</p></div>`}
     <div class="card">
@@ -484,6 +495,7 @@ function more() {
     e.target.disabled = false;
   };
   patternEditor(document.getElementById('pated'));
+  feeEditor(document.getElementById('feecard'));
   document.getElementById('wipe').onclick = async () => {
     if (!confirm('Delete every trade, tag and setting on this device? Save a backup first if unsure.')) return;
     state.fills = []; state.manual = []; state.tags = {}; state.library = [];
@@ -938,4 +950,57 @@ function libDetail(id) {
     location.hash = '#library';
   };
   mountReplay(document.getElementById('replay-slot'), tr.length === 1 ? tr[0] : fake, tr.length === 1 ? new Proxy({}, { get: (_, k) => state.tags[tr[0].id]?.[k] }) : {}, state.settings, save);
+}
+
+// ---------- Fees ----------
+
+function renderCosts(t) {
+  const box = document.getElementById('costs');
+  if (!box) return;
+  const c = t.costs;
+  const row = (k, v, note = '') => (v ? `<tr><td>${k}${note ? ` <span class="muted small">${note}</span>` : ''}</td><td style="text-align:right">${money(-v)}</td></tr>` : '');
+  box.innerHTML = `<h2>Fees${c.simulated ? ' <span class="badge warn">includes estimates</span>' : ''}</h2>
+    <div class="table-wrap"><table>
+      ${row('Broker fees (from import)', c.broker)}
+      ${row('Commission', c.commission, 'simulated')}
+      ${row('SEC + FINRA TAF', c.regulatory, 'simulated')}
+      ${row('Locate', c.locate, c.locateManual ? 'entered' : 'estimate')}
+      ${row('Borrow', c.borrow, c.borrowManual ? 'entered' : `estimate, ${c.nights} night${c.nights === 1 ? '' : 's'}`)}
+      <tr><td><b>Total</b></td><td style="text-align:right"><b>${money(-c.total)}</b></td></tr>
+      <tr><td>Gross P/L</td><td style="text-align:right">${money(t.gross)}</td></tr>
+      <tr><td><b>Net P/L</b></td><td style="text-align:right" class="${cls(t.pnl)}"><b>${t.open ? '–' : money(t.pnl)}</b></td></tr>
+    </table></div>
+    <p class="small muted">Change the estimates in <a href="#more">More › Fees</a>.</p>`;
+}
+
+function feeEditor(box) {
+  const f = { ...C.DEFAULT_FEES, ...(state.settings.fees || {}) };
+  const inp = (id, label, step, suffix = '') => `<label>${label}<input id="fe-${id}" inputmode="decimal" value="${f[id]}" data-k="${id}">${suffix}</label>`;
+  box.innerHTML = `<h2>Fees</h2>
+    <p class="small muted">Paper trades have no fees, so they're simulated with the commission below plus SEC and FINRA fees on sells. Live imports keep your broker's real fees. Locate and borrow costs are estimates unless you enter the real amount on a trade.</p>
+    <label>Simulate paper trades like<select id="fe-preset">${Object.entries(C.FEE_PRESETS).map(([k, p]) => `<option value="${k}" ${f.paperProfile === k ? 'selected' : ''}>${p.label}</option>`).join('')}<option value="custom" ${f.paperProfile === 'custom' ? 'selected' : ''}>Custom</option></select></label>
+    <div class="two">${inp('perShare', 'Commission $/share')}${inp('minOrder', 'Minimum $/order')}</div>
+    <div class="two">${inp('locatePerShare', 'Locate estimate $/share')}${inp('borrowRate', 'Borrow rate %/year')}</div>
+    <div class="two">${inp('secPerMillion', 'SEC fee $ per $1M sold')}${inp('tafPerShare', 'FINRA TAF $/share sold')}</div>
+    <label class="row" style="gap:8px;color:var(--ink)"><input type="checkbox" id="fe-live" ${f.liveEstimates ? 'checked' : ''} style="min-height:auto;width:auto"> Also estimate locate and borrow on live trades</label>
+    <p class="small muted">Commission presets are rough estimates: check your broker's current pricing. SEC and TAF are the official 2026 rates.</p>
+    <div class="small muted" id="fe-msg"></div>`;
+  const saveFees = async () => {
+    const n = { ...f };
+    box.querySelectorAll('input[data-k]').forEach((i) => { const v = parseFloat(i.value.replace(',', '.')); if (!isNaN(v)) n[i.dataset.k] = v; });
+    n.liveEstimates = box.querySelector('#fe-live').checked;
+    n.paperProfile = box.querySelector('#fe-preset').value;
+    state.settings.fees = n;
+    await save();
+    box.querySelector('#fe-msg').textContent = 'Saved. Stats now use these fees.';
+  };
+  box.querySelector('#fe-preset').onchange = (e) => {
+    const p = C.FEE_PRESETS[e.target.value];
+    if (p) { box.querySelector('#fe-perShare').value = p.perShare; box.querySelector('#fe-minOrder').value = p.minOrder; }
+    saveFees();
+  };
+  box.querySelectorAll('input').forEach((i) => i.addEventListener('change', () => {
+    if (['perShare', 'minOrder'].includes(i.dataset.k)) box.querySelector('#fe-preset').value = 'custom';
+    saveFees();
+  }));
 }

@@ -260,7 +260,7 @@ export function manualToTrade(m) {
     id: m.id, symbol: m.symbol, exchange: m.exchange || '', source: m.source || 'manual', side: m.side,
     entryTime: m.entryTime, exitTime: m.exitTime || m.entryTime, qty, maxPos: qty,
     entryPrice: +m.entryPrice, exitPrice: +m.exitPrice, fees, gross, pnl: gross - fees,
-    date: m.entryTime.slice(0, 10), open: false, manual: true,
+    date: m.entryTime.slice(0, 10), open: false, manual: true, account: m.account || 'live',
     fills: [],
   };
 }
@@ -314,7 +314,9 @@ export function summarize(trades, tags) {
     avgR: avg(rs),
     rrCount: rr.length,
     rCount: rs.length,
-    fees: closed.reduce((s, t) => s + t.fees, 0),
+    fees: closed.reduce((s, t) => s + (t.totalFees ?? t.fees), 0),
+    gross: closed.reduce((s, t) => s + t.gross, 0),
+    simulatedFees: closed.some((t) => t.costs?.simulated),
   };
 }
 
@@ -354,4 +356,77 @@ export function equitySeries(trades) {
 export function tradingViewUrl(t, interval = '1') {
   const sym = t.exchange ? `${t.exchange}:${t.symbol}` : t.symbol;
   return `https://www.tradingview.com/chart/?symbol=${encodeURIComponent(sym)}&interval=${interval}`;
+}
+
+// ---------- Fees ----------
+// Rates as of 2026: SEC Section 31 $20.60 per $1M of sales (from 2026-04-04),
+// FINRA TAF $0.000195/share sold, max $9.79 per trade.
+export const FEE_PRESETS = {
+  tradezero: { label: 'TradeZero (estimate)', perShare: 0.005, minOrder: 0.99 },
+  cobra: { label: 'Cobra Trading (estimate)', perShare: 0.004, minOrder: 1.0 },
+  none: { label: 'No commission', perShare: 0, minOrder: 0 },
+};
+export const DEFAULT_FEES = {
+  paperProfile: 'tradezero',  // how paper trades are simulated
+  perShare: 0.005, minOrder: 0.99,
+  secPerMillion: 20.6, tafPerShare: 0.000195, tafMax: 9.79,
+  locatePerShare: 0.02,       // default locate estimate, $/share (shorts)
+  borrowRate: 30,             // % per year, for shorts held overnight
+  liveEstimates: true,        // also estimate locate/borrow on live trades
+};
+
+const nightsBetween = (a, b) => {
+  if (!a || !b) return 0;
+  const d = (Date.parse(b.slice(0, 10) + 'T12:00:00Z') - Date.parse(a.slice(0, 10) + 'T12:00:00Z')) / 864e5;
+  return Math.max(0, Math.round(d));
+};
+const num0 = (v) => (v === '' || v == null || isNaN(+v) ? null : +v);
+
+// Returns a cost breakdown for a trade. Paper trades get simulated commissions
+// and regulatory fees; live trades keep the broker fees from the import.
+export function tradeCosts(t, tag, cfg) {
+  const f = { ...DEFAULT_FEES, ...(cfg || {}) };
+  const paper = isPaperSource(t.source) || t.account === 'paper';
+  const fills = t.fills.length ? t.fills : [
+    { side: t.side === 'short' ? 'sell' : 'buy', qty: t.qty, price: t.entryPrice, time: t.entryTime },
+    ...(t.exitPrice != null ? [{ side: t.side === 'short' ? 'buy' : 'sell', qty: t.qty, price: t.exitPrice, time: t.exitTime }] : []),
+  ];
+  const out = { broker: t.fees || 0, commission: 0, regulatory: 0, locate: 0, borrow: 0, simulated: false, nights: 0 };
+  if (paper) {
+    out.simulated = true;
+    for (const x of fills) {
+      if (f.perShare || f.minOrder) out.commission += Math.max(f.minOrder, x.qty * f.perShare);
+      if (x.side === 'sell') {
+        const secRate = (x.time || '') >= '2026-04-04' ? f.secPerMillion : 0;
+        out.regulatory += (x.qty * x.price * secRate) / 1e6 + Math.min(x.qty * f.tafPerShare, f.tafMax);
+      }
+    }
+  }
+  if (t.side === 'short' && (paper || f.liveEstimates)) {
+    const loc = num0(tag?.locate);
+    out.locate = loc != null ? loc : t.qty * f.locatePerShare;
+    out.locateManual = loc != null;
+    out.nights = nightsBetween(t.entryTime, t.exitTime || null);
+    const bor = num0(tag?.borrow);
+    out.borrow = bor != null ? bor : (t.entryPrice * t.qty * (f.borrowRate / 100) / 360) * out.nights;
+    out.borrowManual = bor != null;
+    if (!out.locateManual || (!out.borrowManual && out.nights)) out.simulated = true;
+  } else if (t.side === 'short') {
+    // live trade, estimates off: only manual values
+    out.locate = num0(tag?.locate) || 0;
+    out.borrow = num0(tag?.borrow) || 0;
+  }
+  out.total = out.broker + out.commission + out.regulatory + out.locate + out.borrow;
+  return out;
+}
+
+// Apply costs: sets t.costs, t.totalFees and t.pnl (net). t.gross stays as is.
+export function applyCosts(trades, tags, cfg) {
+  for (const t of trades) {
+    const c = tradeCosts(t, tags[t.id], cfg);
+    t.costs = c;
+    t.totalFees = c.total;
+    t.pnl = t.open ? 0 : t.gross - c.total;
+  }
+  return trades;
 }
