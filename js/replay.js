@@ -1,6 +1,6 @@
 // In-app chart of the trade day with bar-by-bar replay.
 // Data: Alpaca Market Data API (free account), cached on the device for offline use.
-import { createChart, CandlestickSeries, HistogramSeries, createSeriesMarkers, LineStyle, CrosshairMode } from '../vendor/lightweight-charts.mjs';
+import { createChart, CandlestickSeries, HistogramSeries, LineSeries, createSeriesMarkers, LineStyle, CrosshairMode } from '../vendor/lightweight-charts.mjs';
 import * as S from './store.js';
 
 const TF = { 1: '1Min', 2: '2Min', 5: '5Min' };
@@ -79,6 +79,11 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings) {
       <div class="seg" id="tf">${Object.keys(TF).map((k) => `<button data-tf="${k}" class="${k === tf ? 'on' : ''}">${k}m</button>`).join('')}</div>
       ${trade.noFills ? '<span></span>' : '<label class="small muted row" style="gap:6px"><input type="checkbox" id="blind" style="min-height:auto;width:auto"> Hide my trades</label>'}
     </div>
+    <div class="row" style="flex-wrap:wrap;gap:4px 14px;margin-top:8px">
+      <label class="small muted row" style="gap:6px"><input type="checkbox" id="o-vwap" ${settings.chVwap !== false ? 'checked' : ''} style="min-height:auto;width:auto"> VWAP</label>
+      <label class="small muted row" style="gap:6px"><input type="checkbox" id="o-ext" ${settings.chExt !== false ? 'checked' : ''} style="min-height:auto;width:auto"> Pre/after-market shading</label>
+      <label class="small muted row" style="gap:6px"><input type="checkbox" id="o-lvl" ${settings.chLvl !== false ? 'checked' : ''} style="min-height:auto;width:auto"> PM high · prev. close</label>
+    </div>
     <div class="spacer"></div>
     <div id="lw" style="height:340px;border-radius:10px;overflow:hidden"></div>
     <div class="row between" style="margin-top:8px;flex-wrap:wrap;gap:6px">
@@ -89,6 +94,7 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings) {
         <button class="secondary" id="sf" aria-label="Forward one bar">▶|</button>
         <button class="secondary" id="all" aria-label="Show whole day">⏭</button>
       </div>
+      <select id="from" aria-label="Replay start"><option value="pm" ${trade.noFills ? 'selected' : ''}>Start 4:00 (pre-market)</option><option value="open" ${trade.noFills ? '' : 'selected'}>Start at the open</option></select>
       <select id="spd" aria-label="Replay speed">
         <option value="1">1 bar/s</option><option value="2" selected>2 bars/s</option><option value="4">4 bars/s</option><option value="8">8 bars/s</option><option value="16">16 bars/s</option>
       </select>
@@ -96,7 +102,12 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings) {
     <div class="small muted" id="rstat" style="margin-top:6px">Loading chart…</div>`;
   const stat = slot.querySelector('#rstat');
   const box = slot.querySelector('#lw');
-  let chart, candles, vol, markersApi, lines = [], data = [], idx = 0, timer = null, startIdx = 0;
+  let chart, candles, vol, vwapS, bgS, markersApi, lines = [], lvlLines = [], data = [], idx = 0, timer = null, startIdx = 0;
+  let levels = { pmh: null, prevClose: null, open930: 0 };
+  const opt = (id) => !!slot.querySelector('#' + id)?.checked;
+  const extBar = (b) => { const hm = (b.time % 86400) / 60; return hm < 570 || hm >= 960; }; // before 9:30 or from 16:00
+  const bgPoint = (b) => ({ time: b.time, value: 1, color: opt('o-ext') && extBar(b) ? css('--ext-shade') || 'rgba(128,128,128,.12)' : 'rgba(0,0,0,0)' });
+  const vwapPoint = (b) => (b.vwap != null ? { time: b.time, value: b.vwap } : { time: b.time });
 
   const cleanup = () => { clearInterval(timer); timer = null; if (chart) { chart.remove(); chart = null; } };
   window.addEventListener('hashchange', cleanup, { once: true });
@@ -137,6 +148,12 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings) {
       add(+tag?.stop, '#dc3c3d', 'stop');
       add(+tag?.target, '#0aac23', 'target');
     }
+    lvlLines.forEach((l) => candles.removePriceLine(l));
+    lvlLines = [];
+    if (opt('o-lvl')) {
+      if (levels.prevClose) lvlLines.push(candles.createPriceLine({ price: levels.prevClose, color: '#9c9c9c', lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: 'prev close' }));
+      if (levels.pmh && nowT >= levels.open930) lvlLines.push(candles.createPriceLine({ price: levels.pmh, color: '#f2a600', lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: 'PM high' }));
+    }
   };
 
   const status = () => {
@@ -149,10 +166,14 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings) {
   const render = (full) => {
     if (full) {
       candles.setData(data.slice(0, idx + 1));
+      bgS.setData(data.slice(0, idx + 1).map(bgPoint));
+      vwapS.setData(opt('o-vwap') ? data.slice(0, idx + 1).map(vwapPoint) : []);
       vol.setData(data.slice(0, idx + 1).map((b) => ({ time: b.time, value: b.v, color: b.close >= b.open ? 'rgba(10,172,35,.35)' : 'rgba(220,60,61,.35)' })));
     } else {
       const b = data[idx];
       candles.update(b);
+      bgS.update(bgPoint(b));
+      if (opt('o-vwap')) vwapS.update(vwapPoint(b));
       vol.update({ time: b.time, value: b.v, color: b.close >= b.open ? 'rgba(10,172,35,.35)' : 'rgba(220,60,61,.35)' });
     }
     const span = Math.round(390 / +tf / 2) + 10;
@@ -184,11 +205,27 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings) {
     box.style.display = '';
     data = res.bars.map((b) => ({ time: toChartTime(new Date(b.t)), open: b.o, high: b.h, low: b.l, close: b.c, v: b.v }));
     if (!data.length) { stat.textContent = 'Alpaca has no bars for this ticker and day.'; box.style.display = 'none'; return; }
+    // Session VWAP from 4:00 each day (typical price × volume).
+    let curDay = '', pv = 0, vv = 0;
+    for (const b of data) {
+      const d = Math.floor(b.time / 86400);
+      if (d !== curDay) { curDay = d; pv = 0; vv = 0; }
+      pv += ((b.high + b.low + b.close) / 3) * b.v; vv += b.v;
+      b.vwap = vv ? pv / vv : null;
+    }
+    {
+      const ds = wallToChartTime(trade.date + 'T00:00:00', 'ET');
+      levels.open930 = ds + 9.5 * 3600;
+      const pm = data.filter((b) => b.time >= ds && b.time < levels.open930);
+      levels.pmh = pm.length ? Math.max(...pm.map((b) => b.high)) : null;
+      const prev = data.filter((b) => b.time < ds && (b.time % 86400) < 16 * 3600);
+      levels.prevClose = prev.length ? prev[prev.length - 1].close : null;
+    }
     // Replay starts at 9:30 on the trade day, or 30 minutes before your first fill if that's earlier.
     const dayStart = wallToChartTime(trade.date + 'T00:00:00', 'ET');
     const open930 = dayStart + 9.5 * 3600;
     const firstFill = trade.noFills ? Infinity : Math.min(...fillMarks().map((m) => m.ct));
-    const startT = Math.min(open930, firstFill - 1800);
+    const startT = slot.querySelector('#from').value === 'pm' ? dayStart + 4 * 3600 : Math.min(open930, firstFill - 1800);
     startIdx = data.findIndex((b) => b.time >= startT);
     if (startIdx < 0) startIdx = data.length - 1;
     idx = startIdx;
@@ -202,9 +239,12 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings) {
         timeScale: { timeVisible: true, secondsVisible: false, rightOffset: 8 },
         rightPriceScale: { scaleMargins: { top: 0.08, bottom: 0.25 } },
       });
+      bgS = chart.addSeries(HistogramSeries, { priceScaleId: 'bg', lastValueVisible: false, priceLineVisible: false, base: 0 });
+      chart.priceScale('bg').applyOptions({ scaleMargins: { top: 0, bottom: 0 }, visible: false });
       candles = chart.addSeries(CandlestickSeries, { upColor: c.up, downColor: c.down, borderVisible: false, wickUpColor: c.up, wickDownColor: c.down });
       vol = chart.addSeries(HistogramSeries, { priceScaleId: 'vol', priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false });
       chart.priceScale('vol').applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
+      vwapS = chart.addSeries(LineSeries, { color: '#e76624', lineWidth: 2, lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false, title: 'VWAP' });
       markersApi = createSeriesMarkers(candles, []);
     }
     render(true);
@@ -229,6 +269,10 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings) {
     chart.timeScale().setVisibleLogicalRange({ from, to: data.length + 4 });
   };
   slot.querySelector('#spd').onchange = () => { if (timer) play(); };
+  slot.querySelector('#from').onchange = () => { stop(); load(); };
+  for (const [id, key] of [['o-vwap', 'chVwap'], ['o-ext', 'chExt'], ['o-lvl', 'chLvl']]) {
+    slot.querySelector('#' + id).onchange = (e) => { settings[key] = e.target.checked; saveSettings(); if (chart && data.length) render(true); };
+  }
   if (slot.querySelector('#blind')) slot.querySelector('#blind').onchange = drawMarkers;
   load();
 }

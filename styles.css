@@ -106,3 +106,15 @@ th { color: var(--ink-2); font-weight: 600; }
 .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 4px; vertical-align: -1px; }
 .syncdot { font-size: 14px; text-decoration: none; color: var(--ink-2); vertical-align: middle; }
 .syncdot.on { color: var(--pos); } .syncdot.error { color: var(--neg); }
+.ac { position: relative; }
+.ac input { width: 100%; }
+.ac-list { position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 20; background: var(--surface); border: 1px solid var(--grid);
+  border-radius: 12px; box-shadow: 0 10px 30px rgba(0,0,0,.25); overflow: hidden; max-height: 340px; overflow-y: auto; }
+.ac-item { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: center; padding: 11px 12px; border-bottom: 1px solid var(--grid); color: var(--ink); cursor: pointer; }
+.ac-item:last-child { border-bottom: 0; }
+.ac-item span { color: var(--ink-2); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ac-item em { font-style: normal; font-size: 11px; color: var(--ink-2); }
+.ac-item.on, .ac-item:hover { background: var(--surface-2); }
+.ac-empty { padding: 11px 12px; color: var(--ink-2); font-size: 13px; }
+:root { --ext-shade: rgba(120,120,120,.10); }
+@media (prefers-color-scheme: dark) { :root { --ext-shade: rgba(160,160,160,.08); } }

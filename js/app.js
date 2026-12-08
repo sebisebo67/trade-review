@@ -448,7 +448,7 @@ function more() {
       <p class="small muted">${Sync.getUser() ? 'Cloud sync is on, so this also deletes the data on your other devices. ' : ''}${state.fills.length} imported fills · ${state.manual.length} manual trades · ${trades.length} trades in total · ${state.library.length} library charts.</p>
       <button class="danger" id="wipe">Delete all data on this device</button>
     </div>
-    <p class="small muted" style="text-align:center">Trade Review · version 8 · works offline</p>
+    <p class="small muted" style="text-align:center">Trade Review · version 9 · works offline</p>
   `);
   document.getElementById('backup').onclick = async () => {
     const data = { app: 'trade-review', version: 1, exported: new Date().toISOString(), state };
@@ -847,10 +847,12 @@ function libAdd(_, params) {
   setTitle('Add to library');
   const today = isoDate(new Date());
   html(`<div class="card form">
-    <label>Ticker<input id="ls" list="symlist" autocapitalize="characters" autocomplete="off" placeholder="Search a ticker, e.g. ABCD" value="${esc(params.get('symbol') || '')}"></label>
-    <datalist id="symlist">${symbolSuggestions().map((s) => `<option value="${esc(s)}">`).join('')}</datalist>
+    <label>Ticker<div class="ac"><input id="ls" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Type a ticker or company name" value="${esc(params.get('symbol') || '')}"><div class="ac-list" id="aclist" hidden></div></div></label>
     <div class="small muted" id="lsinfo"></div>
     <label>Date<input id="ld" type="date" max="${today}" value="${esc(params.get('date') || '')}"></label>
+  </div>
+  <div class="card" id="prevcard" hidden><h2 id="prevtitle">Chart of the day</h2><div id="replay-slot"></div></div>
+  <div class="card form">
     <label>Pattern<select id="lpat">${patternOptions(params.get('pattern') || '')}</select></label>
     ${state.settings.patterns.length ? '' : '<div class="note">Add your patterns first in <a href="#more">More › Patterns</a>.</div>'}
     <label>Notes<textarea id="ln" placeholder="What makes this a textbook example? Key levels, volume, catalyst…"></textarea></label>
@@ -858,21 +860,29 @@ function libAdd(_, params) {
     <div class="neg small" id="lerr"></div>
   </div>`);
   const si = document.getElementById('ls');
+  const di = document.getElementById('ld');
   const info = document.getElementById('lsinfo');
-  // Ticker search through Alpaca's asset list (cached), when a key is set.
-  loadAssets().then((assets) => {
-    if (!assets) return;
-    const dl = document.getElementById('symlist');
-    if (!dl) return;
-    const mine = new Set(symbolSuggestions());
-    dl.innerHTML = symbolSuggestions().map((s) => `<option value="${esc(s)}">`).join('')
-      + assets.filter((a) => !mine.has(a.s)).map((a) => `<option value="${esc(a.s)}">${esc(a.n)}</option>`).join('');
-    const show = () => { const a = assets.find((x) => x.s === si.value.trim().toUpperCase()); info.textContent = a ? `${a.n} · ${a.x}` : ''; };
-    si.addEventListener('input', show); show();
-  });
+  let exchange = params.get('exchange') || '';
+  tickerAutocomplete(si, document.getElementById('aclist'), (a) => { exchange = a.x || exchange; info.textContent = a.n ? `${a.n} · ${a.x}` : ''; preview(); });
+  let shown = '';
+  const preview = () => {
+    const symbol = si.value.trim().toUpperCase();
+    const date = di.value;
+    if (!symbol || !date || `${symbol}|${date}` === shown) return;
+    shown = `${symbol}|${date}`;
+    const card = document.getElementById('prevcard');
+    card.hidden = false;
+    document.getElementById('prevtitle').textContent = `${symbol} · ${fmtDate(date)}`;
+    const slot = document.getElementById('replay-slot');
+    slot.innerHTML = '';
+    mountReplay(slot, libAsTrade({ id: 'preview', symbol, date, exchange }), {}, state.settings, save);
+  };
+  di.addEventListener('change', preview);
+  si.addEventListener('change', () => setTimeout(preview, 150));
+  preview();
   document.getElementById('lsave').onclick = async () => {
     const symbol = si.value.trim().toUpperCase().replace(/^.*:/, '');
-    const date = document.getElementById('ld').value;
+    const date = di.value;
     const err = document.getElementById('lerr');
     if (!symbol) { err.textContent = 'Enter a ticker.'; return; }
     if (!date) { err.textContent = 'Pick the date of the chart.'; return; }
@@ -880,7 +890,7 @@ function libAdd(_, params) {
     if (dup && !confirm(`${symbol} on ${date} is already in the library. Add it again?`)) return;
     const e = {
       id: 'l' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5),
-      symbol, date, exchange: params.get('exchange') || '',
+      symbol, date, exchange,
       pattern: document.getElementById('lpat').value,
       notes: document.getElementById('ln').value,
       created: new Date().toISOString(),
@@ -889,6 +899,47 @@ function libAdd(_, params) {
     await save();
     location.hash = '#lib/' + encodeURIComponent(e.id);
   };
+}
+
+// Ticker search: your own tickers first, then Alpaca's list of US stocks (ticker + company name).
+function tickerAutocomplete(input, list, onPick) {
+  let assets = [];
+  const mine = symbolSuggestions();
+  loadAssets().then((a) => { if (a) assets = a; render(); });
+  let items = [];
+  let active = -1;
+  const render = () => {
+    const q = input.value.trim().toUpperCase();
+    if (!q || document.activeElement !== input) { list.hidden = true; return; }
+    const seen = new Set();
+    const out = [];
+    const push = (a) => { if (!seen.has(a.s) && out.length < 8) { seen.add(a.s); out.push(a); } };
+    const byS = new Map(assets.map((a) => [a.s, a]));
+    for (const s of mine) if (s.startsWith(q)) push(byS.get(s) || { s, n: 'In your journal', x: '' });
+    for (const a of assets) if (a.s === q) push(a);
+    for (const a of assets) if (a.s.startsWith(q)) push(a);
+    if (q.length >= 2) for (const a of assets) if (a.n.toUpperCase().includes(q)) push(a);
+    items = out;
+    active = -1;
+    list.innerHTML = out.map((a, i) => `<div class="ac-item" data-i="${i}"><b>${esc(a.s)}</b><span>${esc(a.n)}</span><em>${esc(a.x)}</em></div>`).join('')
+      || `<div class="ac-empty">${assets.length ? 'No match' : 'Add your Alpaca key in More › Chart data to search all US stocks'}</div>`;
+    list.hidden = false;
+  };
+  const pick = (a) => { input.value = a.s; list.hidden = true; onPick(a); input.blur(); };
+  input.addEventListener('input', render);
+  input.addEventListener('focus', render);
+  input.addEventListener('blur', () => setTimeout(() => (list.hidden = true), 200));
+  input.addEventListener('keydown', (e) => {
+    if (list.hidden || !items.length) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      active = (active + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length;
+      list.querySelectorAll('.ac-item').forEach((el, i) => el.classList.toggle('on', i === active));
+    } else if (e.key === 'Enter') { e.preventDefault(); pick(items[Math.max(0, active)]); }
+  });
+  list.addEventListener('pointerdown', (e) => { const el = e.target.closest('.ac-item'); if (el) { e.preventDefault(); pick(items[+el.dataset.i]); } });
+  // Show the company name for a prefilled ticker.
+  loadAssets().then((a) => { const m = a && a.find((x) => x.s === input.value.trim().toUpperCase()); if (m) onPick(m); });
 }
 
 let assetsP = null;
