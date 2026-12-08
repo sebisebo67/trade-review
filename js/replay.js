@@ -114,23 +114,44 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
         <button class="sim-buy" id="sim-cover">Cover</button>
       </div>
       <div class="row" style="gap:6px;margin-top:6px"><button class="secondary" id="sim-flat">Flatten</button><button class="secondary" id="sim-end">End session</button></div>
-      <div class="small muted" style="margin-top:6px">Orders fill instantly at the live price. Each bar plays out open → high/low → close. A stop fills as soon as the price touches it.</div>
+      <div class="small muted" style="margin-top:6px">Orders fill instantly at the live price. Each candle is built live from the real 1-minute bars inside it. A stop fills as soon as the price touches it.</div>
       <div id="sim-sum"></div>
     </div>` : ''}`;
   const stat = slot.querySelector('#rstat');
   const box = slot.querySelector('#lw');
   let chart, candles, vol, vwapS, bgS, markersApi, lines = [], lvlLines = [], data = [], idx = 0, timer = null, startIdx = 0;
   let levels = { pmh: null, prevClose: null, open930: 0 };
-  // In the simulator each bar plays out in ticks (open → low/high → high/low → close) so orders fill at a live price.
-  const TICKS = opts.sim ? 4 : 1;
-  let sub = TICKS - 1;
+  // In the simulator each bar is built live from the real 1-minute bars inside it (each minute plays
+  // open → high/low → low/high → close), so the candle grows like on a live chart and orders fill at a live price.
+  let steps = [], sub = 0;
   const path = (b) => (b.close >= b.open ? [b.open, b.low, b.high, b.close] : [b.open, b.high, b.low, b.close]);
-  const shown = (b, i) => {
-    if (i !== idx || sub >= TICKS - 1) return b;
-    const p = path(b).slice(0, sub + 1);
-    return { time: b.time, open: b.open, high: Math.max(...p), low: Math.min(...p), close: p[p.length - 1], v: b.v * ((sub + 1) / TICKS), vwap: b.vwap };
+  const last = (i = idx) => (steps[i] ? steps[i].length - 1 : 0);
+  const shown = (b, i) => (i === idx && steps[i] && sub < last(i) ? steps[i][sub] : b);
+  const curPrice = () => { const b = data[idx]; return b ? shown(b, idx).close : 0; };
+  const curTime = () => { const b = data[idx]; return b ? (shown(b, idx).t ?? b.time) : 0; };
+  const buildSteps = (mins) => {
+    let j = 0;
+    steps = data.map((b) => {
+      if (!opts.sim) return [b];
+      const end = b.time + barSec();
+      while (j < mins.length && mins[j].time < b.time) j++;
+      const inside = [];
+      while (j < mins.length && mins[j].time < end) inside.push(mins[j++]);
+      const src = inside.length ? inside : [{ ...b, time: b.time }];
+      const out = [];
+      let hi = -Infinity, lo = Infinity, v = 0;
+      for (const m of src) {
+        const p = path(m);
+        p.forEach((px, k) => {
+          hi = Math.max(hi, px); lo = Math.min(lo, px);
+          out.push({ time: b.time, t: m.time, open: src[0].open, high: hi, low: lo, close: px, v: v + m.v * ((k + 1) / 4), vwap: b.vwap });
+        });
+        v += m.v;
+      }
+      out[out.length - 1] = { ...b, t: src[src.length - 1].time };
+      return out;
+    });
   };
-  const curPrice = () => { const b = data[idx]; return b ? (sub >= TICKS - 1 ? b.close : path(b)[sub]) : 0; };
   const opt = (id) => !!slot.querySelector('#' + id)?.checked;
   // ---- simulator state
   const sim = { pos: 0, avg: 0, realized: 0, fills: [], stop: null, firstRisk: null, ended: false, revealed: !opts.sim };
@@ -151,7 +172,7 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
       const st = parseFloat(slot.querySelector('#sim-stop')?.value.replace(',', '.'));
       if (st > 0) { sim.stop = st; if (sim.firstRisk == null) sim.firstRisk = Math.abs(price - st) * Math.abs(sim.pos); }
     }
-    sim.fills.push({ time: b.time, side, qty, price: +price.toFixed(4), why });
+    sim.fills.push({ time: curTime() || b.time, side, qty, price: +price.toFixed(4), why });
     simUI();
   };
   const simUnreal = () => { const px = curPrice(); return px && sim.pos ? (sim.pos > 0 ? px - sim.avg : sim.avg - px) * Math.abs(sim.pos) : 0; };
@@ -174,8 +195,9 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
     if (sim.pos < 0 && px >= sim.stop) simFill('buy', Math.abs(sim.pos), sub === 0 ? Math.max(sim.stop, px) : sim.stop, 'stop');
     else if (sim.pos > 0 && px <= sim.stop) simFill('sell', sim.pos, sub === 0 ? Math.min(sim.stop, px) : sim.stop, 'stop');
   };
-  const advance = () => { if (sub < TICKS - 1) sub++; else { idx++; sub = TICKS > 1 ? 0 : TICKS - 1; } simOnBar(); };
-  const atEnd = () => idx >= data.length - 1 && sub >= TICKS - 1;
+  const advance = () => { if (sub < last()) sub++; else { idx++; sub = 0; } simOnBar(); };
+  const atEnd = () => idx >= data.length - 1 && sub >= last();
+  const toBar = (i) => { idx = i; sub = last(i); };
   const simEnd = () => {
     if (sim.ended) return;
     stop();
@@ -196,7 +218,7 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
   const bgPoint = (b) => ({ time: b.time, value: 1, color: opt('o-ext') && extBar(b) ? css('--ext-shade') || 'rgba(128,128,128,.12)' : 'rgba(0,0,0,0)' });
   const vwapPoint = (b) => (b.vwap != null ? { time: b.time, value: b.vwap } : { time: b.time });
 
-  const cleanup = () => { clearInterval(timer); timer = null; if (chart) { chart.remove(); chart = null; } };
+  const cleanup = () => { clearTimeout(timer); timer = null; if (chart) { chart.remove(); chart = null; } };
   window.addEventListener('hashchange', cleanup, { once: true });
 
   const barSec = () => +tf * 60;
@@ -246,7 +268,7 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
     lvlLines.forEach((l) => candles.removePriceLine(l));
     lvlLines = [];
     if (opt('o-lvl')) {
-      if (levels.prevClose) lvlLines.push(candles.createPriceLine({ price: levels.prevClose, color: '#b9a7d9', lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: 'prev close' }));
+      if (levels.prevClose) lvlLines.push(candles.createPriceLine({ price: levels.prevClose, color: '#8a63c9', lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: 'prev close' }));
       if (levels.pmh && nowT >= levels.open930) lvlLines.push(candles.createPriceLine({ price: levels.pmh, color: '#ff8a3d', lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: 'PM high' }));
     }
   };
@@ -255,7 +277,8 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
     const b = data[idx];
     if (!b) return;
     const d = new Date(b.time * 1000).toISOString();
-    stat.textContent = trade.hideInfo ? `${chartTimeLabel(b.time)} New York time · bar ${idx + 1}/${data.length}` : `${d.slice(0, 10)} · ${chartTimeLabel(b.time)} New York time · bar ${idx + 1}/${data.length}`;
+    const ct = curTime() || b.time;
+    stat.textContent = trade.hideInfo ? `${chartTimeLabel(ct)} New York time · bar ${idx + 1}/${data.length}` : `${d.slice(0, 10)} · ${chartTimeLabel(ct)} New York time · bar ${idx + 1}/${data.length}`;
   };
 
   const render = (full) => {
@@ -268,7 +291,7 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
       const b = shown(data[idx], idx);
       candles.update(b);
       bgS.update(bgPoint(b));
-      if (opt('o-vwap') && sub >= TICKS - 1) vwapS.update(vwapPoint(b));
+      if (opt('o-vwap') && sub >= last()) vwapS.update(vwapPoint(b));
       vol.update({ time: b.time, value: b.v, color: b.close >= b.open ? 'rgba(34,211,154,.38)' : 'rgba(255,77,109,.38)' });
     }
     const span = Math.round(390 / +tf / 2) + 10;
@@ -279,16 +302,19 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
     simUI();
   };
 
-  const stop = () => { clearInterval(timer); timer = null; slot.querySelector('#pp').textContent = 'Play'; };
+  const stop = () => { clearTimeout(timer); timer = null; slot.querySelector('#pp').textContent = 'Play'; };
   const play = () => {
     if (atEnd()) return;
     const spd = +slot.querySelector('#spd').value;
-    clearInterval(timer);
-    timer = setInterval(() => {
+    clearTimeout(timer);
+    clearTimeout(timer);
+    const tick = () => {
       if (atEnd()) { stop(); if (opts.sim) simEnd(); return; }
       advance();
       render(false);
-    }, 1000 / (spd * TICKS));
+      timer = setTimeout(tick, 1000 / (spd * (last() + 1)));
+    };
+    timer = setTimeout(tick, 1000 / (spd * (last() + 1)));
     slot.querySelector('#pp').textContent = 'Pause';
   };
 
@@ -324,7 +350,16 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
     const startT = slot.querySelector('#from').value === 'pm' ? dayStart + 4 * 3600 : Math.min(open930, firstFill - 1800);
     startIdx = data.findIndex((b) => b.time >= startT);
     if (startIdx < 0) startIdx = data.length - 1;
-    idx = startIdx; sub = TICKS - 1;
+    let mins = [];
+    if (opts.sim) {
+      if (tf === '1') mins = data;
+      else {
+        stat.textContent = 'Loading 1-minute data to build each candle live…';
+        try { mins = (await fetchBars(trade.symbol, trade.date, '1')).bars.map((b) => ({ time: toChartTime(new Date(b.t)), open: b.o, high: b.h, low: b.l, close: b.c, v: b.v })); } catch { mins = []; }
+      }
+    }
+    buildSteps(tf === '1' ? data.map((b) => ({ ...b })) : mins);
+    toBar(startIdx);
     if (!chart) {
       const c = colors();
       chart = createChart(box, {
@@ -341,7 +376,7 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
       candles = chart.addSeries(CandlestickSeries, { upColor: c.up, downColor: c.down, borderVisible: false, wickUpColor: c.up, wickDownColor: c.down });
       vol = chart.addSeries(HistogramSeries, { priceScaleId: 'vol', priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false });
       chart.priceScale('vol').applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
-      vwapS = chart.addSeries(LineSeries, { color: '#ffd23d', lineWidth: 2, lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false, title: 'VWAP' });
+      vwapS = chart.addSeries(LineSeries, { color: '#e08a00', lineWidth: 2, lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false, title: 'VWAP' });
       markersApi = createSeriesMarkers(candles, []);
     }
     render(true);
@@ -359,13 +394,13 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
   slot.querySelector('#sf').onclick = () => {
     stop();
     if (atEnd()) return;
-    const target = sub >= TICKS - 1 ? idx + 1 : idx;
-    while (!atEnd() && !(idx === target && sub >= TICKS - 1)) { advance(); render(false); }
+    const target = sub >= last() ? idx + 1 : idx;
+    while (!atEnd() && !(idx === target && sub >= last())) { advance(); render(false); }
   };
-  slot.querySelector('#sb').onclick = () => { stop(); if (idx > 0) { idx--; render(true); } };
-  slot.querySelector('#rs').onclick = () => { stop(); idx = startIdx; render(true); };
+  slot.querySelector('#sb').onclick = () => { stop(); if (idx > 0) { toBar(idx - 1); render(true); } };
+  slot.querySelector('#rs').onclick = () => { stop(); toBar(startIdx); render(true); };
   slot.querySelector('#all').onclick = () => {
-    stop(); idx = data.length - 1; render(true);
+    stop(); toBar(data.length - 1); render(true);
     const dayStart = wallToChartTime(trade.date + 'T04:00:00', 'ET');
     const from = Math.max(0, data.findIndex((b) => b.time >= dayStart));
     chart.timeScale().setVisibleLogicalRange({ from, to: data.length + 4 });
@@ -409,3 +444,27 @@ export async function prefetchAll(trades, tf, onProgress) {
     onProgress({ done, total: days.length, failed, cached });
   }
 }
+
+// Daily bars for a ticker (used by the pattern hunt to find big-move days).
+export async function fetchDaily(symbol, fromDate) {
+  const keys = await getKeys();
+  if (!keys) throw new Error('nokey');
+  if (!navigator.onLine) throw new Error('offline');
+  const get = async (feed) => {
+    const url = `https://data.alpaca.markets/v2/stocks/${encodeURIComponent(symbol)}/bars?timeframe=1Day&start=${fromDate}T00:00:00Z&limit=10000&adjustment=split&feed=${feed}&sort=asc`;
+    const r = await fetch(url, { headers: { 'APCA-API-KEY-ID': keys.id, 'APCA-API-SECRET-KEY': keys.secret } });
+    if (!r.ok) { const e = new Error('http'); e.status = r.status; throw e; }
+    return ((await r.json()).bars || []).map((b) => ({ d: b.t.slice(0, 10), o: b.o, h: b.h, l: b.l, c: b.c, v: b.v }));
+  };
+  try { return await get('sip'); } catch (e) { if (e.status === 403 || e.status === 422) return get('iex'); throw e; }
+}
+// Today's top gainers and losers (Alpaca screener).
+export async function fetchMovers(top = 30) {
+  const keys = await getKeys();
+  if (!keys) throw new Error('nokey');
+  const r = await fetch(`https://data.alpaca.markets/v1beta1/screener/stocks/movers?top=${top}`, { headers: { 'APCA-API-KEY-ID': keys.id, 'APCA-API-SECRET-KEY': keys.secret } });
+  if (!r.ok) { const e = new Error('http'); e.status = r.status; throw e; }
+  const j = await r.json();
+  return { asOf: new Date(j.last_updated || Date.now()).toLocaleDateString('en-CA', { timeZone: 'America/New_York' }), gainers: j.gainers || [], losers: j.losers || [] };
+}
+export { errorText };

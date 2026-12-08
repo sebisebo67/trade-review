@@ -1,8 +1,9 @@
 import * as C from './core.js';
 import * as S from './store.js';
 import { lineChart } from './charts.js';
-import { mountReplay, prefetchAll, getKeys, setKeys } from './replay.js';
+import { mountReplay, prefetchAll, getKeys, setKeys, fetchDaily, fetchMovers, errorText } from './replay.js';
 import * as Sync from './sync.js';
+import { runIntro } from './intro.js';
 import * as G from './game.js';
 
 // ---------- State ----------
@@ -25,9 +26,35 @@ async function load() {
   state.sims = state.sims || [];
   const u = await S.get('ui');
   if (u) Object.assign(ui, u, { calMonth: null });
+  if (flattenPatterns()) await S.set('state', state);
   recompute();
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 }
+// v14: patterns are a flat list (no sub-patterns). A sub-pattern "Group / Variant" becomes its own pattern "Variant".
+function flattenPatterns() {
+  let changed = false;
+  const P = state.settings.patterns || (state.settings.patterns = []);
+  const names = new Set(P.map((g) => g.group.toLowerCase()));
+  const flat = (p) => (p && p.includes(' / ') ? p.split(' / ').slice(1).join('-') : p);
+  const out = [];
+  for (const g of P) {
+    if (g.items && g.items.length) {
+      changed = true;
+      if (!out.some((x) => x.group === g.group)) out.push({ group: g.group, items: [] });
+      for (const it of g.items) if (!out.some((x) => x.group.toLowerCase() === it.toLowerCase())) out.push({ group: it, items: [] });
+    } else if (!out.some((x) => x.group === g.group)) out.push({ group: g.group, items: [] });
+  }
+  const ensure = (n) => { if (n && n !== C.IMPULSE && !out.some((x) => x.group.toLowerCase() === n.toLowerCase())) out.push({ group: n, items: [] }); };
+  for (const t of Object.values(state.tags || {})) if (t.pattern && t.pattern.includes(' / ')) { t.pattern = flat(t.pattern); ensure(t.pattern); changed = true; }
+  for (const e of state.library || []) if (e.pattern && e.pattern.includes(' / ')) { e.pattern = flat(e.pattern); ensure(e.pattern); changed = true; }
+  const pb = state.settings.playbook || {};
+  for (const k of Object.keys(pb)) if (k.includes(' / ')) { const n = flat(k); if (!pb[n]) pb[n] = pb[k]; delete pb[k]; changed = true; }
+  for (const s of state.sims || []) if (s.pattern && s.pattern.includes(' / ')) { s.pattern = flat(s.pattern); changed = true; }
+  if (changed) state.settings.patterns = out;
+  void names;
+  return changed;
+}
+
 let syncReady = false;
 let dirtyBeforeSync = false;
 async function save() {
@@ -62,6 +89,7 @@ async function onRemote(remote) {
     state.tags = tags;
     if (remote.settings && !dirtyBeforeSync) Object.assign(state.settings, remote.settings);
     dirtyBeforeSync = false;
+    flattenPatterns();
     recompute();
     await S.set('state', state);
     await Sync.push(state, { removeMissing: false }).catch((e) => console.warn('sync push failed', e));
@@ -72,8 +100,10 @@ async function onRemote(remote) {
     state.library = remote.library || [];
     state.sims = remote.sims || [];
     if (remote.settings) Object.assign(state.settings, remote.settings);
+    const fl = flattenPatterns();
     recompute();
     await S.set('state', state);
+    if (fl) Sync.push(state).catch(() => {});
   }
   // Re-render unless the person is typing in a form.
   const a = document.activeElement;
@@ -142,11 +172,11 @@ function route() {
   const params = new URLSearchParams(query || '');
   const [name, arg] = path.split('/');
   const tab = { journal: 'journal', progress: 'journal', dash: 'journal', calendar: 'journal', trades: 'trades', trade: 'trades', import: 'trades', add: 'trades',
-    playbook: 'playbook', patterns: 'playbook', pb: 'playbook', library: 'playbook', lib: 'playbook', libadd: 'playbook', train: 'playbook', sim: 'playbook',
+    playbook: 'playbook', patterns: 'playbook', pb: 'playbook', library: 'playbook', lib: 'playbook', libadd: 'playbook', train: 'playbook', sim: 'playbook', hunt: 'playbook', huntgo: 'playbook',
     settings: 'settings', more: 'settings' }[name] || 'journal';
   document.querySelectorAll('.tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
   const views = { journal, progress, dash: journal, calendar: journal, patterns: playbook, playbook, pb: pbDetail, train, sim: simView,
-    trades: tradeList, trade: tradeDetail, more, settings: more, import: importView, add: addTrade, library, lib: libDetail, libadd: libAdd };
+    trades: tradeList, trade: tradeDetail, more, settings: more, import: importView, add: addTrade, library, lib: libDetail, libadd: libAdd, hunt, huntgo: huntGo };
   const fn = views[name] || journal;
   filtersEl.style.display = ['journal', 'dash', 'calendar', 'trades', 'playbook', 'patterns', 'pb'].includes(name) || !views[name] ? '' : 'none';
   view.innerHTML = '';
@@ -521,7 +551,7 @@ function more() {
       <p class="small muted">${Sync.getUser() ? 'Cloud sync is on, so this also deletes the data on your other devices. ' : ''}${state.fills.length} imported fills · ${state.manual.length} manual trades · ${trades.length} trades in total · ${state.library.length} library charts.</p>
       <button class="danger" id="wipe">Delete all data on this device</button>
     </div>
-    <p class="small muted" style="text-align:center">Trade Review · version 13 · works offline</p>
+    <p class="small muted" style="text-align:center">Trade Review · version 14 · works offline</p>
   `);
   document.getElementById('backup').onclick = async () => {
     const data = { app: 'trade-review', version: 1, exported: new Date().toISOString(), state };
@@ -709,6 +739,14 @@ load().then(() => {
   document.getElementById('f-account').value = ui.account;
   route();
   Sync.init({ remote: onRemote, statusCb: onSyncStatus });
+  runIntro({
+    needLogin: async () => {
+      if (localStorage.getItem('skipLogin') || !navigator.onLine || !(await Sync.getConfig())) return false;
+      await Sync.authKnown();
+      return !Sync.getUser() && Sync.getStatus() !== 'error';
+    },
+    signIn: Sync.signIn, resetPassword: Sync.resetPassword, friendly,
+  });
 });
 
 // ---------- Cloud sync card (More) ----------
@@ -792,70 +830,6 @@ function clearPattern(name, isGroup) {
   for (const e of state.library) if (hit(e.pattern)) e.pattern = '';
 }
 
-function patternEditor(box) {
-  const P = state.settings.patterns;
-  const used = (u) => (u.trades || u.lib ? `<span class="small muted">${u.trades} trades · ${u.lib} charts</span>` : '');
-  box.innerHTML = `<h2>Patterns</h2>
-    <p class="small muted">Your own list, used for trades and the library. A pattern can have sub-patterns (variants of the same setup). Renaming updates every trade and chart that uses it.</p>
-    ${P.length ? '' : '<div class="note">No patterns yet. Add your first one below.</div>'}
-    ${P.map((g, gi) => `<div class="sub" style="margin-top:0">
-      <div class="row between"><b>${esc(g.group)}</b><span class="row" style="gap:4px">
-        <button class="secondary" data-act="ren" data-g="${gi}" aria-label="Rename">Rename</button>
-        <button class="danger" data-act="del" data-g="${gi}" aria-label="Delete">✕</button></span></div>
-      ${used(patternUsage(g.group, true))}
-      ${g.items.map((it, ii) => `<div class="row between" style="padding-left:14px;margin-top:6px"><span>› ${esc(it)}</span><span class="row" style="gap:4px">
-        <button class="secondary" data-act="ren" data-g="${gi}" data-i="${ii}">Rename</button>
-        <button class="danger" data-act="del" data-g="${gi}" data-i="${ii}">✕</button></span></div>`).join('')}
-      <div class="row" style="padding-left:14px;margin-top:6px"><input placeholder="New sub-pattern" data-newsub="${gi}" style="flex:1"><button class="secondary" data-act="addsub" data-g="${gi}">Add</button></div>
-    </div>`).join('')}
-    <div class="row" style="margin-top:10px"><input id="newgroup" placeholder="New pattern" style="flex:1"><button data-act="addgroup">Add</button></div>
-    <div class="small" id="pmsg"></div>`;
-  const msg = (t, bad) => { const e = box.querySelector('#pmsg'); e.className = 'small ' + (bad ? 'neg' : 'muted'); e.textContent = t; };
-  const done = async () => { await save(); patternEditor(box); };
-  box.onclick = async (ev) => {
-    const b = ev.target.closest('button[data-act]'); if (!b) return;
-    const gi = b.dataset.g != null ? +b.dataset.g : null;
-    const ii = b.dataset.i != null ? +b.dataset.i : null;
-    const g = gi != null ? P[gi] : null;
-    const exists = (name, list) => list.some((x) => x.toLowerCase() === name.toLowerCase());
-    switch (b.dataset.act) {
-      case 'addgroup': {
-        const v = box.querySelector('#newgroup').value.trim().replace(/\s*\/\s*/g, '-');
-        if (!v) return;
-        if (exists(v, P.map((x) => x.group))) return msg('That pattern already exists.', true);
-        P.push({ group: v, items: [] }); return done();
-      }
-      case 'addsub': {
-        const v = box.querySelector(`[data-newsub="${gi}"]`).value.trim().replace(/\s*\/\s*/g, '-');
-        if (!v) return;
-        if (exists(v, g.items)) return msg('That sub-pattern already exists.', true);
-        // Trades tagged with the bare group stay valid: they count in the group total.
-        g.items.push(v); return done();
-      }
-      case 'ren': {
-        const old = ii == null ? g.group : g.items[ii];
-        const v = (prompt('New name', old) || '').trim().replace(/\s*\/\s*/g, '-');
-        if (!v || v === old) return;
-        if (ii == null) {
-          if (exists(v, P.filter((x) => x !== g).map((x) => x.group))) return msg('That name is already used.', true);
-          renamePattern(g.group, v, true); g.group = v;
-        } else {
-          if (exists(v, g.items.filter((_, k) => k !== ii))) return msg('That name is already used.', true);
-          renamePattern(g.group + ' / ' + old, g.group + ' / ' + v, false); g.items[ii] = v;
-        }
-        return done();
-      }
-      case 'del': {
-        const name = ii == null ? g.group : g.group + ' / ' + g.items[ii];
-        const u = patternUsage(name, ii == null);
-        if (!confirm(`Delete “${name.replace(' / ', ' › ')}”?${u.trades || u.lib ? ` ${u.trades} trades and ${u.lib} library charts will lose this tag.` : ''}`)) return;
-        clearPattern(name, ii == null);
-        if (ii == null) P.splice(gi, 1); else g.items.splice(ii, 1);
-        return done();
-      }
-    }
-  };
-}
 
 // ---------- Library ----------
 
@@ -1159,6 +1133,7 @@ function playbook() {
       <a class="stat tile-link" href="#train"><div class="k">Train your eye</div><div class="v" style="font-size:18px">▶ Start a quiz</div><div class="s">${tr.n ? `${Math.round((tr.ok / tr.n) * 100)}% right over ${tr.n} charts` : 'Guess the pattern on your library charts'}</div></a>
       <a class="stat tile-link" href="#sim"><div class="k">Simulator</div><div class="v" style="font-size:18px">▶ Trade a chart</div><div class="s">${state.sims.length ? `${state.sims.length} sessions · ${money(state.sims.reduce((a, x) => a + x.pnl, 0))}` : 'Random library chart, blind'}</div></a>
       <a class="stat tile-link" href="#library"><div class="k">Library</div><div class="v" style="font-size:18px">${state.library.length} chart${state.library.length === 1 ? '' : 's'}</div><div class="s">All your examples ›</div></a>
+      <a class="stat tile-link hunt-tile" href="#hunt"><div class="k">Pattern hunt</div><div class="v" style="font-size:18px">🎯 ${huntQueue().length} to classify</div><div class="s">Real big-move days found for you</div></a>
     </div><div class="spacer"></div>`);
   const newForm = `<div class="card form"><h2>New pattern</h2><div class="row"><input id="np" placeholder="Name your setup" style="flex:1"><button id="npadd">Create</button></div><div class="small neg" id="npmsg"></div></div>`;
   const bindNew = () => {
@@ -1191,7 +1166,7 @@ function playbook() {
   html(`<div class="list">${P.map((g) => row(g.group, g.group, true, false) + g.items.map((it) => row(g.group + ' / ' + it, it, false, true)).join('')).join('')}
       ${imp.count ? `<a class="item" href="#pb/${C.IMPULSE}"><div><div class="sym">⚡ Off-plan / impulse</div><div class="meta">${imp.count} trades · win ${pct(imp.winRate)} · not a setup: what impulse costs you</div></div><div class="amt ${cls(imp.total)}">${money(imp.total)}</div></a>` : ''}
     </div>
-    <p class="small muted">Tap a pattern to write its rules, add sub-patterns, rename it, see its stats, examples and trades.</p>${newForm}`);
+    <p class="small muted">Tap a pattern to write its rules, rename it, see its stats, examples and trades.</p>${newForm}`);
   bindNew();
 }
 
@@ -1227,8 +1202,6 @@ function pbDetail(key) {
       <div class="small muted" id="r-saved"></div>
     </div>
     ${g ? `<div class="card form"><h2>Manage</h2>
-      ${isGroup ? `<div class="small muted">Sub-patterns: ${g.items.length ? g.items.map((it) => `<a href="#pb/${encodeURIComponent(g.group + ' / ' + it)}">${esc(it)}</a>`).join(' · ') : 'none'}</div>
-      <div class="row"><input id="newsub" placeholder="New sub-pattern (variant of this setup)" style="flex:1"><button class="secondary" id="addsub">Add</button></div>` : ''}
       <div class="row"><button class="secondary" id="pren">Rename</button><button class="danger" id="pdel">Delete</button></div>
       <div class="small neg" id="pmsg"></div></div>` : ''}
     ${impulse ? '</div>' : ''}
@@ -1375,6 +1348,132 @@ function insights() {
   </div>`);
 }
 
+// ---------- Pattern hunt ----------
+// Finds real big-move days (gaps, huge ranges) on your tickers and today's top movers, and queues them
+// for you to classify. Fills the library fast without searching for examples by hand.
+const huntState = () => (state.settings.hunt ||= { tickers: [], queue: [], seen: {}, scanned: {} });
+const huntKey = (c) => c.symbol + '|' + c.date;
+function huntQueue() {
+  const h = state.settings.hunt;
+  if (!h) return [];
+  const inLib = new Set(state.library.map(huntKey));
+  return (h.queue || []).filter((c) => !h.seen?.[huntKey(c)] && !inLib.has(huntKey(c)));
+}
+function huntTickers() {
+  const h = huntState();
+  return [...new Set([...trades.map((t) => t.symbol), ...state.library.map((e) => e.symbol), ...(h.tickers || [])])].filter(Boolean).sort();
+}
+const pctTxt = (x) => (x > 0 ? '+' : '') + Math.round(x * 100) + '%';
+function bigDays(sym, bars) {
+  const out = [];
+  for (let i = 1; i < bars.length; i++) {
+    const p = bars[i - 1].c, b = bars[i];
+    if (!(p > 0)) continue;
+    const gap = b.o / p - 1, chg = b.c / p - 1, range = (b.h - b.l) / p;
+    if (Math.abs(gap) >= 0.2 || Math.abs(chg) >= 0.25 || range >= 0.35)
+      out.push({ symbol: sym, date: b.d, gap: +gap.toFixed(3), chg: +chg.toFixed(3), range: +range.toFixed(3), src: 'scan' });
+  }
+  return out;
+}
+function addToQueue(cands) {
+  const h = huntState();
+  const have = new Set((h.queue || []).map(huntKey));
+  let n = 0;
+  for (const c of cands) if (!have.has(huntKey(c)) && !h.seen[huntKey(c)]) { h.queue.push(c); have.add(huntKey(c)); n++; }
+  // keep the queue a sensible size: newest days first
+  h.queue.sort((a, b) => (a.date < b.date ? 1 : -1));
+  const keep = new Set(huntQueue().slice(0, 300).map(huntKey));
+  h.queue = h.queue.filter((c) => keep.has(huntKey(c)));
+  return n;
+}
+function hunt() {
+  setTitle('Pattern hunt');
+  const h = huntState();
+  const q = huntQueue();
+  const tick = huntTickers();
+  const done = Object.keys(h.seen || {}).length;
+  html(`<div class="card hunt-hero">
+      <h2>🎯 Pattern hunt</h2>
+      <p class="small">The app scans your tickers for real big-move days (gap of 20%+, move of 25%+, or a 35%+ range) and pulls in today's top movers. You classify each chart in a few seconds: it goes to your library and earns XP.</p>
+      <div class="mini" style="grid-template-columns:1fr 1fr 1fr"><div><div class="k">To classify</div><div class="v">${q.length}</div></div><div><div class="k">Done</div><div class="v">${done}</div></div><div><div class="k">Tickers</div><div class="v">${tick.length}</div></div></div>
+      <div class="spacer"></div>
+      ${q.length ? `<a class="btn" href="#huntgo" style="width:100%">▶ Classify the next chart</a>` : ''}
+    </div>
+    <div class="card form"><h2>Find more charts</h2>
+      <button id="h-movers" class="secondary">Add today's top movers</button>
+      <button id="h-scan" class="secondary">Scan my tickers (last 2 years)</button>
+      <label>Add tickers to scan<div class="row"><input id="h-add" placeholder="e.g. HOLO, NVOS" autocapitalize="characters" style="flex:1"><button id="h-addb">Add</button></div></label>
+      <div class="small muted">${tick.length ? 'Scanned: ' + tick.map(esc).join(' · ') : 'Import trades or add a ticker to start.'}</div>
+      <div class="small" id="h-msg"></div>
+    </div>
+    ${q.length ? `<div class="card"><h2>Next up</h2><div class="list" style="border:0;box-shadow:none">${q.slice(0, 12).map((c) => `<a class="item" href="#huntgo?k=${encodeURIComponent(huntKey(c))}"><div><span class="sym">${esc(c.symbol)}</span> <span class="meta">${fmtDate(c.date)}</span><div class="meta">${c.src === 'movers' ? 'Top mover' : 'Big move'}${c.gap != null ? ' · gap ' + pctTxt(c.gap) : ''}${c.chg != null ? ' · day ' + pctTxt(c.chg) : ''}</div></div><span>›</span></a>`).join('')}</div></div>` : ''}`);
+  const msg = (t, bad) => { const e = document.getElementById('h-msg'); if (e) { e.className = 'small ' + (bad ? 'neg' : 'muted'); e.textContent = t; } };
+  document.getElementById('h-addb').onclick = async () => {
+    const add = document.getElementById('h-add').value.toUpperCase().split(/[\s,;]+/).map((x) => x.replace(/^.*:/, '').trim()).filter((x) => /^[A-Z.]{1,6}$/.test(x));
+    if (!add.length) return msg('Type one or more tickers.', true);
+    h.tickers = [...new Set([...(h.tickers || []), ...add])];
+    await save(); view.innerHTML = ''; hunt();
+    document.getElementById('h-scan').click();
+  };
+  document.getElementById('h-movers').onclick = async () => {
+    msg('Loading today\u2019s movers…');
+    try {
+      const m = await fetchMovers(30);
+      const ok = (x) => /^[A-Z]{1,5}$/.test(x.symbol) && x.price >= 0.5;
+      const c = [...m.gainers, ...m.losers].filter(ok).map((x) => ({ symbol: x.symbol, date: m.asOf, chg: +(x.percent_change / 100).toFixed(3), src: 'movers' }));
+      const n = addToQueue(c);
+      await save(); view.innerHTML = ''; hunt(); msg(`${n} new chart${n === 1 ? '' : 's'} from ${fmtDate(m.asOf)}.`);
+    } catch (e) { msg(e.message === 'nokey' ? 'Add your Alpaca keys in Settings first.' : errorText(e).replace(/<[^>]+>/g, ''), true); }
+  };
+  document.getElementById('h-scan').onclick = async () => {
+    const list = huntTickers();
+    if (!list.length) return msg('Add a ticker first.', true);
+    const from = isoDate(new Date(Date.now() - 730 * 864e5));
+    let n = 0, i = 0, fail = 0;
+    for (const sym of list) {
+      i++; msg(`Scanning ${sym} (${i}/${list.length})…`);
+      try { n += addToQueue(bigDays(sym, await fetchDaily(sym, from))); h.scanned[sym] = isoDate(new Date()); }
+      catch (e) { fail++; if (e.message === 'nokey') return msg('Add your Alpaca keys in Settings first.', true); }
+    }
+    await save(); view.innerHTML = ''; hunt(); msg(`${n} new big-move day${n === 1 ? '' : 's'} found${fail ? ` · ${fail} ticker${fail > 1 ? 's' : ''} failed` : ''}.`);
+  };
+}
+function huntGo(_, params) {
+  setTitle('Pattern hunt');
+  const q = huntQueue();
+  const k = params.get('k');
+  const c = (k && q.find((x) => huntKey(x) === k)) || q[0];
+  if (!c) { location.hash = '#hunt'; return; }
+  const P = state.settings.patterns;
+  html(`<div class="card row between"><div><span class="sym" style="font-size:20px">${esc(c.symbol)}</span> <span class="muted">${fmtDate(c.date)}</span>
+      <div class="small muted">${c.src === 'movers' ? 'Top mover' : 'Big move'}${c.gap != null ? ' · gap ' + pctTxt(c.gap) : ''}${c.chg != null ? ' · day ' + pctTxt(c.chg) : ''} · ${q.length} left</div></div>
+      <a class="btn secondary" href="#hunt">Done</a></div>
+    <div class="card"><h2>Which pattern is it?</h2>
+      <div class="chips" id="h-pats">${P.map((g) => `<button class="chip" data-p="${esc(g.group)}">${esc(g.group)}</button>`).join('')}</div>
+      <div class="row" style="margin-top:8px"><input id="h-new" placeholder="New pattern name" style="flex:1"><button class="secondary" id="h-newb">＋ Create</button></div>
+      <div class="row" style="margin-top:8px"><button class="secondary" id="h-skip" style="flex:1">No pattern · skip</button><a class="btn secondary" style="flex:1" href="#sim?symbol=${encodeURIComponent(c.symbol)}&date=${c.date}">Trade it in the simulator</a></div>
+    </div>
+    <div class="card"><div id="replay-slot"></div></div>`);
+  mountReplay(document.getElementById('replay-slot'), libAsTrade({ id: 'hunt', symbol: c.symbol, date: c.date }), {}, state.settings, save);
+  const h = huntState();
+  const next = async () => { G.logActivity(state.settings, 'hunt'); await save(); keepScroll = false; location.hash = '#huntgo?t=' + Date.now(); };
+  const classify = async (pattern) => {
+    state.library.push({ id: 'l' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), symbol: c.symbol, date: c.date, exchange: '', pattern, notes: '', created: new Date().toISOString(), source: 'hunt' });
+    h.seen[huntKey(c)] = 'lib';
+    G.logActivity(state.settings, 'lib');
+    toast(`+5 XP · ${c.symbol} filed under ${pattern}`);
+    await next();
+  };
+  document.getElementById('h-pats').onclick = (e) => { const b = e.target.closest('[data-p]'); if (b) classify(b.dataset.p); };
+  document.getElementById('h-skip').onclick = async () => { h.seen[huntKey(c)] = 'skip'; await next(); };
+  document.getElementById('h-newb').onclick = async () => {
+    const v = document.getElementById('h-new').value.trim().replace(/\s*\/\s*/g, '-');
+    if (!v) return;
+    if (!P.some((g) => g.group.toLowerCase() === v.toLowerCase())) P.push({ group: v, items: [] });
+    await classify(P.find((g) => g.group.toLowerCase() === v.toLowerCase()).group);
+  };
+}
+
 // ---------- Quick add (+) ----------
 
 (function quickAdd() {
@@ -1413,8 +1512,9 @@ function simView(id, params) {
   if (!e) {
     // random chart from the library (optionally one pattern), shown blind
     const scope = params.get('pattern') || '';
-    const pool = state.library.filter((x) => !scope || matchesPattern(x.pattern, scope, !scope.includes(' / ')));
-    if (!pool.length) { html(`<div class="card empty-state" style="padding:24px"><h3>Add charts first</h3><p>The simulator replays charts from your library.</p><a class="btn" href="#libadd">＋ Add a chart</a></div>`); return; }
+    let pool = state.library.filter((x) => !scope || matchesPattern(x.pattern, scope, !scope.includes(' / ')));
+    if (!scope) pool = pool.concat(huntQueue().map((c) => ({ id: '', symbol: c.symbol, date: c.date, pattern: '' })));
+    if (!pool.length) { html(`<div class="card empty-state" style="padding:24px"><h3>Add charts first</h3><p>The simulator replays charts from your library or from the pattern hunt.</p><a class="btn" href="#hunt">🎯 Start a pattern hunt</a> <a class="btn secondary" href="#libadd">＋ Add a chart</a></div>`); return; }
     e = pool[Math.floor(Math.random() * pool.length)];
     blind = true;
   }
@@ -1426,7 +1526,7 @@ function simView(id, params) {
     sim: true, realTrades: real,
     onSimEnd: async (sum, box) => {
       const rec = { id: 's' + Date.now().toString(36), libId: e.id || '', symbol: e.symbol, date: e.date, pattern: e.pattern || (real[0] && state.tags[real[0].id]?.pattern) || '', pnl: sum.pnl, r: sum.r, fills: sum.fills, created: new Date().toISOString() };
-      if (sum.fills.length) { state.sims.push(rec); G.logActivity(state.settings, 'sim'); await save(); }
+      if (sum.fills.length) { state.sims.push(rec); G.logActivity(state.settings, 'sim'); if (blind) G.logActivity(state.settings, 'mystery'); await save(); }
       const rp = real.reduce((a, t) => a + (t.open ? 0 : t.pnl), 0);
       const rg = real.reduce((a, t) => a + (t.open ? 0 : t.gross), 0);
       const avg = (fills, side) => { const f = fills.filter((x) => x.side === side); const q = f.reduce((a, x) => a + x.qty, 0); return q ? f.reduce((a, x) => a + x.qty * x.price, 0) / q : null; };
@@ -1521,8 +1621,11 @@ function todoCard() {
   if (!state.settings.patterns.length) items.push(['#playbook', '🧭', 'Create your first pattern', 'Your playbook starts here']);
   if (unrev) items.push(['#trades?unreviewed=1', '📝', `Review ${unrev} trade${unrev > 1 ? 's' : ''}`, 'Pattern + plan respected · +10 XP each']);
   if (noRules) items.push(['#playbook', '📐', `Write rules for ${noRules} pattern${noRules > 1 ? 's' : ''}`, '+20 XP each']);
-  if (ch) items.push(['#progress', '🎯', ch.title, `${Math.min(ch.have, ch.need)}/${ch.need} · +50 XP`]);
-  if (state.library.length) items.push(['#sim', '🎮', 'Play a mystery chart', 'Simulator · +10 XP']);
+  const hq = huntQueue().length;
+  if (state.settings.patterns.length && (hq || state.library.length < 30)) items.push(['#hunt', '🔎', hq ? `Pattern hunt: ${hq} charts waiting` : 'Start a pattern hunt', 'Classify real big-move days · +5 XP each']);
+  const chLink = { hunt10: '#hunt', lib5: '#hunt', sim3: '#sim', mystery5: '#sim', quiz10: '#train', quiz8ok: '#train', rules: '#playbook', review: '#trades?unreviewed=1' };
+  if (ch) items.push([chLink[ch.id] || '#progress', '🎯', ch.title, `${Math.min(ch.have, ch.need)}/${ch.need} · +50 XP`]);
+  if (state.library.length || hq) items.push(['#sim', '🎮', 'Play a mystery chart', 'Simulator · +10 XP']);
   if (!items.length) return;
   html(`<div class="card todo"><h2>Today</h2><div class="list" style="background:transparent;border:0;box-shadow:none">${items.slice(0, 4).map(([h, ic, t, m]) => `<a class="item" href="${h}"><div class="row" style="gap:12px"><span style="font-size:22px">${ic}</span><div><b>${esc(t)}</b><div class="meta">${esc(m)}</div></div></div><span class="muted">›</span></a>`).join('')}</div></div>`);
 }

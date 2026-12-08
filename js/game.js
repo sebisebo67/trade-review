@@ -63,9 +63,23 @@ export function challenges(state, trades, planStatus) {
   const impulse = wk.filter((t) => state.tags[t.id]?.pattern === IMPULSE).length;
   const list = [];
   if (wk.length) list.push({ id: 'review', title: 'Review every trade of the week', note: 'Pattern + plan respected yes/no', have: reviewed, need: wk.length });
-  else list.push({ id: 'lib3', title: 'Add 3 charts to your library', note: 'Grow your examples', have: sum('lib'), need: 3 });
-  list.push({ id: 'quiz10', title: 'Quiz: 10 charts', note: `${sum('quizOk')} right so far`, have: sum('quiz'), need: 10 });
-  list.push({ id: 'sim3', title: 'Run 3 simulator sessions', note: 'Practice the execution', have: sum('sim'), need: 3 });
+  // The rest rotates from week to week so it doesn't get repetitive, and never asks for what your data can't give yet.
+  const libN = state.library.length;
+  const pool = [
+    { id: 'hunt10', title: 'Pattern hunt: classify 10 charts', note: 'Real big-move days, found for you', have: sum('hunt'), need: 10 },
+    { id: 'lib5', title: 'Add 5 charts to your library', note: 'From the hunt, your trades or by hand', have: sum('lib'), need: 5 },
+    { id: 'sim3', title: 'Run 3 simulator sessions', note: 'Practice the execution', have: sum('sim'), need: 3 },
+    { id: 'mystery5', title: 'Trade 5 mystery charts', note: 'Ticker and date hidden until the end', have: sum('mystery'), need: 5 },
+    ...(libN >= 8 ? [{ id: 'quiz10', title: 'Quiz: 10 charts', note: `${sum('quizOk')} right so far`, have: sum('quiz'), need: 10 }] : []),
+    ...(libN >= 8 ? [{ id: 'quiz8ok', title: 'Get 8 quiz answers right', note: 'Spaced repetition brings back your misses', have: sum('quizOk'), need: 8 }] : []),
+    { id: 'rules', title: 'Write or improve the rules of a pattern', note: 'Playbook › pattern › rules', have: sum('rules') ? 1 : 0, need: 1 },
+    { id: 'days4', title: 'Study 4 days this week', note: 'Any review, hunt, quiz or simulation', have: days.filter((d) => a[d] && Object.values(a[d]).some((v) => v > 0)).length, need: 4 },
+  ];
+  // pick 3 per week, stable within the week
+  let seed = [...weekId()].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) >>> 0, 7);
+  const rnd = () => ((seed = (seed * 1103515245 + 12345) >>> 0) / 4294967296);
+  const order = pool.map((c) => [rnd(), c]).sort((x, y) => x[0] - y[0]).map((x) => x[1]);
+  list.push(...order.slice(0, wk.length ? 2 : 3));
   if (wk.length >= 3) list.push({ id: 'noimp', title: 'Zero impulse trades', note: impulse ? `${impulse} off-plan trade${impulse > 1 ? 's' : ''} this week` : 'Keep it clean', have: impulse ? 0 : 1, need: 1, failed: impulse > 0 });
   for (const c of list) c.done = !c.failed && c.have >= c.need;
   return { week: weekId(), list };
@@ -96,6 +110,7 @@ export function xpBreakdown(state, trades, planStatus) {
     ['Quiz right', tr.ok || 0, 5],
     ['Quiz tries', (tr.n || 0) - (tr.ok || 0), 1],
     ['Simulator sessions', (state.sims || []).length, 10],
+    ['Hunt charts skipped', Object.values(state.settings.hunt?.seen || {}).filter((v) => v === 'skip').length, 1],
     ['Active days', st.activeDays, 5],
     ['Weekly challenges', chal, 50],
   ];

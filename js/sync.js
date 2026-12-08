@@ -18,6 +18,9 @@ let cloud = { fills: {}, tags: {}, manual: {}, library: {}, sims: {}, settings: 
 let onRemote = () => {};
 let onStatus = () => {};
 let status = 'off';
+let authResolve; const authP = new Promise((r) => (authResolve = r));
+// Resolves once we know whether someone is signed in (or that sync isn't available).
+export const authKnown = (ms = 4000) => Promise.race([authP, new Promise((r) => setTimeout(r, ms))]);
 
 export const getStatus = () => status;
 export const getUser = () => user;
@@ -44,7 +47,7 @@ export function h(str) {
 export async function init({ remote, statusCb }) {
   onRemote = remote; onStatus = statusCb;
   const cfg = await getConfig();
-  if (!cfg) { setStatus('off'); return; }
+  if (!cfg) { setStatus('off'); authResolve(); return; }
   try {
     fb = await import('../vendor/firebase.mjs');
     const app = fb.initializeApp(cfg);
@@ -54,10 +57,10 @@ export async function init({ remote, statusCb }) {
       fb.connectAuthEmulator(auth, `http://${cfg.emulatorHost}:9099`, { disableWarnings: true });
       fb.connectFirestoreEmulator(db, cfg.emulatorHost, 8080);
     }
-  } catch (e) { setStatus('error', e.message); return; }
+  } catch (e) { setStatus('error', e.message); authResolve(); return; }
   setStatus('signedout');
   fb.onAuthStateChanged(auth, (u) => {
-    user = u;
+    user = u; authResolve();
     unsub.forEach((f) => f()); unsub = [];
     cloud = { fills: {}, tags: {}, manual: {}, library: {}, sims: {}, settings: null, loaded: new Set() };
     if (u) listen(); else setStatus('signedout');
@@ -159,7 +162,7 @@ export async function push(state, { removeMissing = true } = {}) {
   if (removeMissing) for (const id of Object.keys(cloud.sims)) if (!localSims.has(id)) simUpd[id] = fb.deleteField();
   if (Object.keys(simUpd).length) { batch.set(fb.doc(db, `${base}/meta/sims`), { s: simUpd }, { merge: true }); n++; }
   // settings (whole doc)
-  const s = clean({ patterns: state.settings.patterns, mappings: state.settings.mappings || {}, tz: state.settings.tz || 'ET', chartTf: state.settings.chartTf || '5', fees: state.settings.fees || null, playbook: state.settings.playbook || null, mistakes: state.settings.mistakes || null, train: state.settings.train || null, activity: state.settings.activity || null, challengesDone: state.settings.challengesDone || null, badgesSeen: state.settings.badgesSeen || null, lastLevel: state.settings.lastLevel ?? null });
-  if (!same(cloud.settings && { patterns: cloud.settings.patterns, mappings: cloud.settings.mappings || {}, tz: cloud.settings.tz || 'ET', chartTf: cloud.settings.chartTf || '5', fees: cloud.settings.fees || null, playbook: cloud.settings.playbook || null, mistakes: cloud.settings.mistakes || null, train: cloud.settings.train || null, activity: cloud.settings.activity || null, challengesDone: cloud.settings.challengesDone || null, badgesSeen: cloud.settings.badgesSeen || null, lastLevel: cloud.settings.lastLevel ?? null }, s)) { batch.set(fb.doc(db, `${base}/meta/settings`), s); n++; }
+  const s = clean({ patterns: state.settings.patterns, mappings: state.settings.mappings || {}, tz: state.settings.tz || 'ET', chartTf: state.settings.chartTf || '5', fees: state.settings.fees || null, playbook: state.settings.playbook || null, mistakes: state.settings.mistakes || null, train: state.settings.train || null, activity: state.settings.activity || null, challengesDone: state.settings.challengesDone || null, badgesSeen: state.settings.badgesSeen || null, hunt: state.settings.hunt || null, lastLevel: state.settings.lastLevel ?? null });
+  if (!same(cloud.settings && { patterns: cloud.settings.patterns, mappings: cloud.settings.mappings || {}, tz: cloud.settings.tz || 'ET', chartTf: cloud.settings.chartTf || '5', fees: cloud.settings.fees || null, playbook: cloud.settings.playbook || null, mistakes: cloud.settings.mistakes || null, train: cloud.settings.train || null, activity: cloud.settings.activity || null, challengesDone: cloud.settings.challengesDone || null, badgesSeen: cloud.settings.badgesSeen || null, hunt: cloud.settings.hunt || null, lastLevel: cloud.settings.lastLevel ?? null }, s)) { batch.set(fb.doc(db, `${base}/meta/settings`), s); n++; }
   if (n) await batch.commit();
 }
