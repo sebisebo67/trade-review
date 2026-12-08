@@ -294,14 +294,28 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
       if (opt('o-vwap') && sub >= last()) vwapS.update(vwapPoint(b));
       vol.update({ time: b.time, value: b.v, color: b.close >= b.open ? 'rgba(34,211,154,.38)' : 'rgba(255,77,109,.38)' });
     }
-    const span = Math.round(390 / +tf / 2) + 10;
-    chart.timeScale().setVisibleLogicalRange({ from: idx - span, to: idx + 8 });
+    followView();
     drawMarkers();
     status();
     slot.querySelector('#pp').textContent = timer ? 'Pause' : 'Play';
     simUI();
   };
 
+  // Zoom: the chart keeps the width (number of bars) and right margin you set by pinching or dragging,
+  // and follows the newest bar with it, like TradingView. A new timeframe or ticker resets it.
+  let viewW = null, viewGap = 8, ownMove = false;
+  const resetView = () => { viewW = Math.round(390 / +tf / 2) + 18; viewGap = 8; };
+  const followView = () => {
+    if (viewW == null) resetView();
+    ownMove = true;
+    chart.timeScale().setVisibleLogicalRange({ from: idx + viewGap - viewW, to: idx + viewGap });
+    requestAnimationFrame(() => (ownMove = false));
+  };
+  const onUserRange = (r) => {
+    if (ownMove || !r) return;
+    viewW = Math.max(5, r.to - r.from);
+    viewGap = Math.max(-viewW + 3, Math.min(viewW, r.to - idx));
+  };
   const stop = () => { clearTimeout(timer); timer = null; slot.querySelector('#pp').textContent = 'Play'; };
   const play = () => {
     if (atEnd()) return;
@@ -360,6 +374,7 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
     }
     buildSteps(tf === '1' ? data.map((b) => ({ ...b })) : mins);
     toBar(startIdx);
+    viewW = null;
     if (!chart) {
       const c = colors();
       chart = createChart(box, {
@@ -378,6 +393,8 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
       chart.priceScale('vol').applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
       vwapS = chart.addSeries(LineSeries, { color: '#e08a00', lineWidth: 2, lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false, title: 'VWAP' });
       markersApi = createSeriesMarkers(candles, []);
+      chart.timeScale().subscribeVisibleLogicalRangeChange(onUserRange);
+      box.__range = () => chart.timeScale().getVisibleLogicalRange();
     }
     render(true);
     if (res.feed === 'iex') stat.textContent += ' · IEX-only volume (partial)';

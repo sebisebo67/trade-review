@@ -1,7 +1,7 @@
 import * as C from './core.js';
 import * as S from './store.js';
 import { lineChart } from './charts.js';
-import { mountReplay, prefetchAll, getKeys, setKeys, fetchDaily, fetchMovers, errorText } from './replay.js';
+import { mountReplay, prefetchAll, getKeys, setKeys } from './replay.js';
 import * as Sync from './sync.js';
 import { runIntro } from './intro.js';
 import * as G from './game.js';
@@ -172,11 +172,11 @@ function route() {
   const params = new URLSearchParams(query || '');
   const [name, arg] = path.split('/');
   const tab = { journal: 'journal', progress: 'journal', dash: 'journal', calendar: 'journal', trades: 'trades', trade: 'trades', import: 'trades', add: 'trades',
-    playbook: 'playbook', patterns: 'playbook', pb: 'playbook', library: 'playbook', lib: 'playbook', libadd: 'playbook', train: 'playbook', sim: 'playbook', hunt: 'playbook', huntgo: 'playbook',
+    playbook: 'playbook', patterns: 'playbook', pb: 'playbook', library: 'playbook', lib: 'playbook', libadd: 'playbook', train: 'playbook', sim: 'playbook',
     settings: 'settings', more: 'settings' }[name] || 'journal';
   document.querySelectorAll('.tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
   const views = { journal, progress, dash: journal, calendar: journal, patterns: playbook, playbook, pb: pbDetail, train, sim: simView,
-    trades: tradeList, trade: tradeDetail, more, settings: more, import: importView, add: addTrade, library, lib: libDetail, libadd: libAdd, hunt, huntgo: huntGo };
+    trades: tradeList, trade: tradeDetail, more, settings: more, import: importView, add: addTrade, library, lib: libDetail, libadd: libAdd };
   const fn = views[name] || journal;
   filtersEl.style.display = ['journal', 'dash', 'calendar', 'trades', 'playbook', 'patterns', 'pb'].includes(name) || !views[name] ? '' : 'none';
   view.innerHTML = '';
@@ -199,42 +199,35 @@ function statTile(k, v, s, c = '') {
   return `<div class="stat"><div class="k">${k}</div><div class="v ${c}">${v}</div>${s ? `<div class="s">${s}</div>` : ''}</div>`;
 }
 
-function journal() {
+function journal(_, params) {
   setTitle('Journal');
-  profileCard();
-  todoCard();
-  if (!trades.length) return emptyState();
+  const tab = (params && params.get('v')) || 'overview';
+  html(`<div class="seg seg-wide" id="jtabs">${[['overview', 'Overview'], ['calendar', 'Calendar'], ['insights', 'Insights']].map(([k, l]) => `<a href="#journal?v=${k}" class="${k === tab ? 'on' : ''}">${l}</a>`).join('')}</div>`);
+  if (!trades.length) { statusStrip(); nextStep(); return emptyState(); }
+  if (tab === 'calendar') return calendar(true);
+  if (tab === 'insights') { detailStats(); return insights(); }
   dash();
-  calendar(true);
-  insights();
 }
 
+// Overview: what matters at a glance. Details live in Calendar and Insights.
 function dash() {
   const list = filtered();
-  if (!trades.length) return emptyState();
   const st = C.summarize(list, state.tags);
-  const untagged = list.filter((t) => !t.open && !state.tags[t.id]?.pattern).length;
   html(`
-    <div class="card">
-      <h2>Net P/L · ${st.count} closed trade${st.count === 1 ? '' : 's'}</h2>
+    <div class="card hero-card">
+      <div class="row between"><h2 style="margin:0">Net P/L</h2><span class="small muted">${st.count} trade${st.count === 1 ? '' : 's'}</span></div>
       <div class="hero ${cls(st.total)}">${money(st.total)}</div>
-      <div class="small muted">${st.wins} wins · ${st.losses} losses${st.breakeven ? ` · ${st.breakeven} flat` : ''}</div>
       <div class="small muted">Gross ${money(st.gross)} · fees ${money(-st.fees)}${st.simulatedFees ? ' <a href="#settings" title="Some fees are estimates">(incl. estimates)</a>' : ''}</div>
+      <div id="eq" class="chart" style="margin-top:10px"></div>
     </div>
-    <div class="grid">
-      ${statTile('Win rate', pct(st.winRate), `${st.wins}W / ${st.losses}L`)}
-      ${statTile('Avg P/L per trade', money(st.avgPnl), '', cls(st.avgPnl))}
-      ${statTile('Avg planned R:R', st.avgPlannedRR == null ? '–' : '1 : ' + num(st.avgPlannedRR, 2), `${st.rrCount} trades with stop + target`)}
-      ${statTile('Avg realized R', st.avgR == null ? '–' : num(st.avgR, 2) + 'R', `${st.rCount} trades with a stop`, cls(st.avgR))}
-      ${statTile('Avg win', money(st.avgWin), '', 'pos')}
-      ${statTile('Avg loss', money(st.avgLoss), '', 'neg')}
-      ${statTile('Win/loss size', st.payoff == null ? '–' : num(st.payoff, 2) + 'x', 'avg win ÷ avg loss')}
-      ${statTile('Profit factor', st.profitFactor == null ? '–' : num(st.profitFactor, 2), 'gross win ÷ gross loss')}
-    </div>
-    <div class="spacer"></div>
-    ${untagged ? `<a class="card row between" href="#trades?untagged=1" style="text-decoration:none;color:inherit"><span><span class="badge warn">${untagged}</span> trade${untagged === 1 ? '' : 's'} without a pattern</span><span class="muted">Tag ›</span></a>` : ''}
-    <div class="card"><h2>Equity curve (cumulative net P/L)</h2><div id="eq" class="chart"></div></div>
-  `);
+    <div class="grid kpis">
+      ${statTile('Win rate', pct(st.winRate), `${st.wins}W · ${st.losses}L`)}
+      ${statTile('Avg realized R', st.avgR == null ? '–' : num(st.avgR, 2) + 'R', st.rCount ? `${st.rCount} trades with a stop` : 'enter stops to see it', cls(st.avgR))}
+      ${statTile('Avg per trade', money(st.avgPnl), '', cls(st.avgPnl))}
+      ${statTile('Profit factor', st.profitFactor == null ? '–' : num(st.profitFactor, 2), 'gains ÷ losses')}
+    </div>`);
+  nextStep();
+  statusStrip();
   const series = C.equitySeries(list);
   if (series.length) {
     lineChart(document.getElementById('eq'), series.map((p, i) => ({ x: i + 1, y: p.value, label: p.time, trade: p.trade })), {
@@ -243,6 +236,15 @@ function dash() {
       onTap: (p) => (location.hash = '#trade/' + encodeURIComponent(p.trade.id)),
     });
   } else document.getElementById('eq').innerHTML = '<div class="muted small">No closed trades in this period.</div>';
+}
+function detailStats() {
+  const st = C.summarize(filtered(), state.tags);
+  html(`<div class="grid">
+      ${statTile('Avg win', money(st.avgWin), '', 'pos')}
+      ${statTile('Avg loss', money(st.avgLoss), '', 'neg')}
+      ${statTile('Win/loss size', st.payoff == null ? '–' : num(st.payoff, 2) + 'x', 'avg win ÷ avg loss')}
+      ${statTile('Avg planned R:R', st.avgPlannedRR == null ? '–' : '1 : ' + num(st.avgPlannedRR, 2), `${st.rrCount} trades with stop + target`)}
+    </div><div class="spacer"></div>`);
 }
 
 function emptyState() {
@@ -551,7 +553,7 @@ function more() {
       <p class="small muted">${Sync.getUser() ? 'Cloud sync is on, so this also deletes the data on your other devices. ' : ''}${state.fills.length} imported fills · ${state.manual.length} manual trades · ${trades.length} trades in total · ${state.library.length} library charts.</p>
       <button class="danger" id="wipe">Delete all data on this device</button>
     </div>
-    <p class="small muted" style="text-align:center">Trade Review · version 14 · works offline</p>
+    <p class="small muted" style="text-align:center">Trade Review · version 15 · works offline</p>
   `);
   document.getElementById('backup').onclick = async () => {
     const data = { app: 'trade-review', version: 1, exported: new Date().toISOString(), state };
@@ -901,7 +903,7 @@ function libAdd(_, params) {
   </div>
   <div class="card" id="prevcard" hidden><h2 id="prevtitle">Chart of the day</h2><div id="replay-slot"></div></div>
   <div class="card form">
-    <label>Pattern<select id="lpat">${patternOptions(params.get('pattern') || '')}</select></label>
+    <label>Pattern<select id="lpat">${patternOptions(params.get('pattern') || focusPattern())}</select></label>
     ${state.settings.patterns.length ? '' : '<div class="note">Create your patterns first in the <a href="#playbook">Playbook</a>.</div>'}
     <label>Notes<textarea id="ln" placeholder="What makes this a textbook example? Key levels, volume, catalyst…"></textarea></label>
     <button id="lsave">Save to library</button>
@@ -944,7 +946,7 @@ function libAdd(_, params) {
       created: new Date().toISOString(),
     };
     state.library.push(e);
-    G.logActivity(state.settings, 'lib');
+    G.logActivity(state.settings, 'lib'); if (e.pattern) G.logActivity(state.settings, 'lib:' + e.pattern);
     await save();
     location.hash = '#lib/' + encodeURIComponent(e.id);
   };
@@ -1099,6 +1101,7 @@ function feeEditor(box) {
 // ---------- Playbook ----------
 
 const DEFAULT_MISTAKES = ['Entered too early', 'Chased the entry', 'Moved my stop', 'No stop', 'Oversized', 'Exited too early', 'Held too long', 'Revenge trade', 'Not in my playbook'];
+const focusPattern = () => { const f = state.settings.focus; return f && state.settings.patterns.some((g) => g.group === f) ? f : ''; };
 const mistakesList = () => state.settings.mistakes || DEFAULT_MISTAKES;
 const pbRules = (key) => (state.settings.playbook || {})[key] || {};
 // A sub-pattern inherits its group's criteria.
@@ -1133,7 +1136,6 @@ function playbook() {
       <a class="stat tile-link" href="#train"><div class="k">Train your eye</div><div class="v" style="font-size:18px">▶ Start a quiz</div><div class="s">${tr.n ? `${Math.round((tr.ok / tr.n) * 100)}% right over ${tr.n} charts` : 'Guess the pattern on your library charts'}</div></a>
       <a class="stat tile-link" href="#sim"><div class="k">Simulator</div><div class="v" style="font-size:18px">▶ Trade a chart</div><div class="s">${state.sims.length ? `${state.sims.length} sessions · ${money(state.sims.reduce((a, x) => a + x.pnl, 0))}` : 'Random library chart, blind'}</div></a>
       <a class="stat tile-link" href="#library"><div class="k">Library</div><div class="v" style="font-size:18px">${state.library.length} chart${state.library.length === 1 ? '' : 's'}</div><div class="s">All your examples ›</div></a>
-      <a class="stat tile-link hunt-tile" href="#hunt"><div class="k">Pattern hunt</div><div class="v" style="font-size:18px">🎯 ${huntQueue().length} to classify</div><div class="s">Real big-move days found for you</div></a>
     </div><div class="spacer"></div>`);
   const newForm = `<div class="card form"><h2>New pattern</h2><div class="row"><input id="np" placeholder="Name your setup" style="flex:1"><button id="npadd">Create</button></div><div class="small neg" id="npmsg"></div></div>`;
   const bindNew = () => {
@@ -1157,13 +1159,16 @@ function playbook() {
     const ex = libCount(key, grp);
     const hasRules = (pbRules(key).criteria || []).length;
     return `<a class="item" href="#pb/${encodeURIComponent(key)}" style="${sub ? 'padding-left:28px' : ''}">
-      <div><div class="${sub ? '' : 'sym'}">${sub ? '› ' : ''}${esc(name)}</div>
+      <div><div class="${sub ? '' : 'sym'}">${key === focusPattern() ? '<span class="focus-tag">Focus</span> ' : ''}${esc(name)}</div>
       <div class="meta">${st.count} trades · win ${pct(st.winRate)} · ${st.avgR == null ? '' : num(st.avgR, 2) + 'R · '}${ex} example${ex === 1 ? '' : 's'}${hasRules ? '' : ' · <span class="badge warn">no rules yet</span>'}</div>
       <div style="margin-top:4px"><span class="edge ${G.edgeLabel(st).cls}">${G.edgeLabel(st).text}</span></div></div>
       <div class="amt ${cls(st.total)}">${st.count ? money(st.total) : '<span class="muted">›</span>'}</div></a>`;
   };
   const imp = C.summarize(list.filter((t) => state.tags[t.id]?.pattern === C.IMPULSE), state.tags);
-  html(`<div class="list">${P.map((g) => row(g.group, g.group, true, false) + g.items.map((it) => row(g.group + ' / ' + it, it, false, true)).join('')).join('')}
+  const fp = focusPattern();
+  const ordered = fp ? [...P.filter((g) => g.group === fp), ...P.filter((g) => g.group !== fp)] : P;
+  if (!fp && P.length) html(`<div class="note">Pick one <b>focus pattern</b>: open it and tap “Make it my focus”. Challenges, the quiz and the simulator then centre on it, so you master one setup before adding another.</div><div class="spacer"></div>`);
+  html(`<div class="list">${ordered.map((g) => row(g.group, g.group, true, false) + g.items.map((it) => row(g.group + ' / ' + it, it, false, true)).join('')).join('')}
       ${imp.count ? `<a class="item" href="#pb/${C.IMPULSE}"><div><div class="sym">⚡ Off-plan / impulse</div><div class="meta">${imp.count} trades · win ${pct(imp.winRate)} · not a setup: what impulse costs you</div></div><div class="amt ${cls(imp.total)}">${money(imp.total)}</div></a>` : ''}
     </div>
     <p class="small muted">Tap a pattern to write its rules, rename it, see its stats, examples and trades.</p>${newForm}`);
@@ -1202,6 +1207,8 @@ function pbDetail(key) {
       <div class="small muted" id="r-saved"></div>
     </div>
     ${g ? `<div class="card form"><h2>Manage</h2>
+      <div class="row"><button class="${key === focusPattern() ? 'secondary' : ''}" id="pfocus">${key === focusPattern() ? '★ Focus pattern · remove' : '☆ Make it my focus'}</button></div>
+      <div class="small muted">One focus at a time: weekly challenges, the quiz and the simulator use it first.</div>
       <div class="row"><button class="secondary" id="pren">Rename</button><button class="danger" id="pdel">Delete</button></div>
       <div class="small neg" id="pmsg"></div></div>` : ''}
     ${impulse ? '</div>' : ''}
@@ -1226,6 +1233,7 @@ function pbDetail(key) {
   ['r-crit', 'r-entry', 'r-stop', 'r-target', 'r-notes'].forEach((id) => document.getElementById(id).addEventListener('change', persist));
   if (!g) return;
   const msg = (t) => (document.getElementById('pmsg').textContent = t);
+  document.getElementById('pfocus').onclick = async () => { state.settings.focus = key === focusPattern() ? '' : key; await save(); view.innerHTML = ''; pbDetail(key); };
   const subName = isGroup ? null : key.slice(g.group.length + 3);
   const moveRules = (from, to) => { const pb = state.settings.playbook || {}; for (const k of Object.keys(pb)) { if (k === from || k.startsWith(from + ' / ')) { pb[to + k.slice(from.length)] = pb[k]; delete pb[k]; } } };
   const addsub = document.getElementById('addsub');
@@ -1348,132 +1356,6 @@ function insights() {
   </div>`);
 }
 
-// ---------- Pattern hunt ----------
-// Finds real big-move days (gaps, huge ranges) on your tickers and today's top movers, and queues them
-// for you to classify. Fills the library fast without searching for examples by hand.
-const huntState = () => (state.settings.hunt ||= { tickers: [], queue: [], seen: {}, scanned: {} });
-const huntKey = (c) => c.symbol + '|' + c.date;
-function huntQueue() {
-  const h = state.settings.hunt;
-  if (!h) return [];
-  const inLib = new Set(state.library.map(huntKey));
-  return (h.queue || []).filter((c) => !h.seen?.[huntKey(c)] && !inLib.has(huntKey(c)));
-}
-function huntTickers() {
-  const h = huntState();
-  return [...new Set([...trades.map((t) => t.symbol), ...state.library.map((e) => e.symbol), ...(h.tickers || [])])].filter(Boolean).sort();
-}
-const pctTxt = (x) => (x > 0 ? '+' : '') + Math.round(x * 100) + '%';
-function bigDays(sym, bars) {
-  const out = [];
-  for (let i = 1; i < bars.length; i++) {
-    const p = bars[i - 1].c, b = bars[i];
-    if (!(p > 0)) continue;
-    const gap = b.o / p - 1, chg = b.c / p - 1, range = (b.h - b.l) / p;
-    if (Math.abs(gap) >= 0.2 || Math.abs(chg) >= 0.25 || range >= 0.35)
-      out.push({ symbol: sym, date: b.d, gap: +gap.toFixed(3), chg: +chg.toFixed(3), range: +range.toFixed(3), src: 'scan' });
-  }
-  return out;
-}
-function addToQueue(cands) {
-  const h = huntState();
-  const have = new Set((h.queue || []).map(huntKey));
-  let n = 0;
-  for (const c of cands) if (!have.has(huntKey(c)) && !h.seen[huntKey(c)]) { h.queue.push(c); have.add(huntKey(c)); n++; }
-  // keep the queue a sensible size: newest days first
-  h.queue.sort((a, b) => (a.date < b.date ? 1 : -1));
-  const keep = new Set(huntQueue().slice(0, 300).map(huntKey));
-  h.queue = h.queue.filter((c) => keep.has(huntKey(c)));
-  return n;
-}
-function hunt() {
-  setTitle('Pattern hunt');
-  const h = huntState();
-  const q = huntQueue();
-  const tick = huntTickers();
-  const done = Object.keys(h.seen || {}).length;
-  html(`<div class="card hunt-hero">
-      <h2>🎯 Pattern hunt</h2>
-      <p class="small">The app scans your tickers for real big-move days (gap of 20%+, move of 25%+, or a 35%+ range) and pulls in today's top movers. You classify each chart in a few seconds: it goes to your library and earns XP.</p>
-      <div class="mini" style="grid-template-columns:1fr 1fr 1fr"><div><div class="k">To classify</div><div class="v">${q.length}</div></div><div><div class="k">Done</div><div class="v">${done}</div></div><div><div class="k">Tickers</div><div class="v">${tick.length}</div></div></div>
-      <div class="spacer"></div>
-      ${q.length ? `<a class="btn" href="#huntgo" style="width:100%">▶ Classify the next chart</a>` : ''}
-    </div>
-    <div class="card form"><h2>Find more charts</h2>
-      <button id="h-movers" class="secondary">Add today's top movers</button>
-      <button id="h-scan" class="secondary">Scan my tickers (last 2 years)</button>
-      <label>Add tickers to scan<div class="row"><input id="h-add" placeholder="e.g. HOLO, NVOS" autocapitalize="characters" style="flex:1"><button id="h-addb">Add</button></div></label>
-      <div class="small muted">${tick.length ? 'Scanned: ' + tick.map(esc).join(' · ') : 'Import trades or add a ticker to start.'}</div>
-      <div class="small" id="h-msg"></div>
-    </div>
-    ${q.length ? `<div class="card"><h2>Next up</h2><div class="list" style="border:0;box-shadow:none">${q.slice(0, 12).map((c) => `<a class="item" href="#huntgo?k=${encodeURIComponent(huntKey(c))}"><div><span class="sym">${esc(c.symbol)}</span> <span class="meta">${fmtDate(c.date)}</span><div class="meta">${c.src === 'movers' ? 'Top mover' : 'Big move'}${c.gap != null ? ' · gap ' + pctTxt(c.gap) : ''}${c.chg != null ? ' · day ' + pctTxt(c.chg) : ''}</div></div><span>›</span></a>`).join('')}</div></div>` : ''}`);
-  const msg = (t, bad) => { const e = document.getElementById('h-msg'); if (e) { e.className = 'small ' + (bad ? 'neg' : 'muted'); e.textContent = t; } };
-  document.getElementById('h-addb').onclick = async () => {
-    const add = document.getElementById('h-add').value.toUpperCase().split(/[\s,;]+/).map((x) => x.replace(/^.*:/, '').trim()).filter((x) => /^[A-Z.]{1,6}$/.test(x));
-    if (!add.length) return msg('Type one or more tickers.', true);
-    h.tickers = [...new Set([...(h.tickers || []), ...add])];
-    await save(); view.innerHTML = ''; hunt();
-    document.getElementById('h-scan').click();
-  };
-  document.getElementById('h-movers').onclick = async () => {
-    msg('Loading today\u2019s movers…');
-    try {
-      const m = await fetchMovers(30);
-      const ok = (x) => /^[A-Z]{1,5}$/.test(x.symbol) && x.price >= 0.5;
-      const c = [...m.gainers, ...m.losers].filter(ok).map((x) => ({ symbol: x.symbol, date: m.asOf, chg: +(x.percent_change / 100).toFixed(3), src: 'movers' }));
-      const n = addToQueue(c);
-      await save(); view.innerHTML = ''; hunt(); msg(`${n} new chart${n === 1 ? '' : 's'} from ${fmtDate(m.asOf)}.`);
-    } catch (e) { msg(e.message === 'nokey' ? 'Add your Alpaca keys in Settings first.' : errorText(e).replace(/<[^>]+>/g, ''), true); }
-  };
-  document.getElementById('h-scan').onclick = async () => {
-    const list = huntTickers();
-    if (!list.length) return msg('Add a ticker first.', true);
-    const from = isoDate(new Date(Date.now() - 730 * 864e5));
-    let n = 0, i = 0, fail = 0;
-    for (const sym of list) {
-      i++; msg(`Scanning ${sym} (${i}/${list.length})…`);
-      try { n += addToQueue(bigDays(sym, await fetchDaily(sym, from))); h.scanned[sym] = isoDate(new Date()); }
-      catch (e) { fail++; if (e.message === 'nokey') return msg('Add your Alpaca keys in Settings first.', true); }
-    }
-    await save(); view.innerHTML = ''; hunt(); msg(`${n} new big-move day${n === 1 ? '' : 's'} found${fail ? ` · ${fail} ticker${fail > 1 ? 's' : ''} failed` : ''}.`);
-  };
-}
-function huntGo(_, params) {
-  setTitle('Pattern hunt');
-  const q = huntQueue();
-  const k = params.get('k');
-  const c = (k && q.find((x) => huntKey(x) === k)) || q[0];
-  if (!c) { location.hash = '#hunt'; return; }
-  const P = state.settings.patterns;
-  html(`<div class="card row between"><div><span class="sym" style="font-size:20px">${esc(c.symbol)}</span> <span class="muted">${fmtDate(c.date)}</span>
-      <div class="small muted">${c.src === 'movers' ? 'Top mover' : 'Big move'}${c.gap != null ? ' · gap ' + pctTxt(c.gap) : ''}${c.chg != null ? ' · day ' + pctTxt(c.chg) : ''} · ${q.length} left</div></div>
-      <a class="btn secondary" href="#hunt">Done</a></div>
-    <div class="card"><h2>Which pattern is it?</h2>
-      <div class="chips" id="h-pats">${P.map((g) => `<button class="chip" data-p="${esc(g.group)}">${esc(g.group)}</button>`).join('')}</div>
-      <div class="row" style="margin-top:8px"><input id="h-new" placeholder="New pattern name" style="flex:1"><button class="secondary" id="h-newb">＋ Create</button></div>
-      <div class="row" style="margin-top:8px"><button class="secondary" id="h-skip" style="flex:1">No pattern · skip</button><a class="btn secondary" style="flex:1" href="#sim?symbol=${encodeURIComponent(c.symbol)}&date=${c.date}">Trade it in the simulator</a></div>
-    </div>
-    <div class="card"><div id="replay-slot"></div></div>`);
-  mountReplay(document.getElementById('replay-slot'), libAsTrade({ id: 'hunt', symbol: c.symbol, date: c.date }), {}, state.settings, save);
-  const h = huntState();
-  const next = async () => { G.logActivity(state.settings, 'hunt'); await save(); keepScroll = false; location.hash = '#huntgo?t=' + Date.now(); };
-  const classify = async (pattern) => {
-    state.library.push({ id: 'l' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), symbol: c.symbol, date: c.date, exchange: '', pattern, notes: '', created: new Date().toISOString(), source: 'hunt' });
-    h.seen[huntKey(c)] = 'lib';
-    G.logActivity(state.settings, 'lib');
-    toast(`+5 XP · ${c.symbol} filed under ${pattern}`);
-    await next();
-  };
-  document.getElementById('h-pats').onclick = (e) => { const b = e.target.closest('[data-p]'); if (b) classify(b.dataset.p); };
-  document.getElementById('h-skip').onclick = async () => { h.seen[huntKey(c)] = 'skip'; await next(); };
-  document.getElementById('h-newb').onclick = async () => {
-    const v = document.getElementById('h-new').value.trim().replace(/\s*\/\s*/g, '-');
-    if (!v) return;
-    if (!P.some((g) => g.group.toLowerCase() === v.toLowerCase())) P.push({ group: v, items: [] });
-    await classify(P.find((g) => g.group.toLowerCase() === v.toLowerCase()).group);
-  };
-}
-
 // ---------- Quick add (+) ----------
 
 (function quickAdd() {
@@ -1511,10 +1393,10 @@ function simView(id, params) {
   if (!e && params.get('symbol') && params.get('date')) e = { id: '', symbol: params.get('symbol').toUpperCase(), date: params.get('date'), pattern: '' };
   if (!e) {
     // random chart from the library (optionally one pattern), shown blind
-    const scope = params.get('pattern') || '';
+    let scope = params.get('pattern') || '';
+    if (!scope && focusPattern() && state.library.some((x) => x.pattern === focusPattern())) scope = focusPattern();
     let pool = state.library.filter((x) => !scope || matchesPattern(x.pattern, scope, !scope.includes(' / ')));
-    if (!scope) pool = pool.concat(huntQueue().map((c) => ({ id: '', symbol: c.symbol, date: c.date, pattern: '' })));
-    if (!pool.length) { html(`<div class="card empty-state" style="padding:24px"><h3>Add charts first</h3><p>The simulator replays charts from your library or from the pattern hunt.</p><a class="btn" href="#hunt">🎯 Start a pattern hunt</a> <a class="btn secondary" href="#libadd">＋ Add a chart</a></div>`); return; }
+    if (!pool.length) { html(`<div class="card empty-state" style="padding:24px"><h3>Add charts first</h3><p>The simulator replays charts from your library.</p><a class="btn" href="#libadd">＋ Add a chart</a></div>`); return; }
     e = pool[Math.floor(Math.random() * pool.length)];
     blind = true;
   }
@@ -1601,33 +1483,39 @@ function levelRing(x) {
     <circle cx="37" cy="37" r="${r}" fill="none" stroke="url(#lg)" stroke-width="7" stroke-linecap="round" stroke-dasharray="${c * f} ${c}"/></svg><b>${x.level}</b></div>`;
 }
 
+// One slim line: level, XP and streak. Taps through to Progress.
+function statusStrip() {
+  const x = G.xpBreakdown(state, trades, planStatus);
+  const s = x.streak;
+  html(`<a class="strip" href="#progress"><b>Lv ${x.level}</b><span class="muted">${x.rank}</span>
+    <span class="xpbar"><i style="width:${Math.round((x.into / x.need) * 100)}%"></i></span>
+    <span class="streak">🔥 ${s.current}</span><span class="muted">›</span></a>`);
+}
+// The single most useful next action, not a list.
+function nextStep() {
+  const unrev = trades.filter((t) => !t.open && planStatus(t) == null).length;
+  const focus = focusPattern();
+  const ex = focus ? state.library.filter((e) => e.pattern === focus).length : 0;
+  let n = null;
+  if (!state.settings.patterns.length) n = ['#playbook', 'Create your first pattern', 'Your playbook starts here'];
+  else if (unrev) n = ['#trades?unreviewed=1', `Review ${unrev} trade${unrev > 1 ? 's' : ''}`, 'Pattern and plan respected, while it is fresh'];
+  else if (!focus) n = ['#playbook', 'Choose your focus pattern', 'Master one setup before adding another'];
+  else if (!(pbRules(focus).criteria || []).length) n = ['#pb/' + encodeURIComponent(focus), `Write the rules of ${focus}`, 'They become the checklist on your trades'];
+  else if (ex < 10) n = ['#libadd?pattern=' + encodeURIComponent(focus), `Add an example of ${focus}`, `${ex}/10 examples studied`];
+  else n = ['#sim?pattern=' + encodeURIComponent(focus), `Trade a ${focus} chart blind`, 'Simulator · execution practice'];
+  html(`<a class="card next" href="${n[0]}"><div><div class="k">Next step</div><b>${esc(n[1])}</b><div class="small muted">${esc(n[2])}</div></div><span class="muted">›</span></a>`);
+}
+
 function profileCard() {
   const x = G.xpBreakdown(state, trades, planStatus);
   const s = x.streak;
-  html(`<a class="card profile" href="#progress">
+  html(`<div class="card profile">
     ${levelRing(x)}
     <div><div class="rank">${x.rank}</div>
       <div class="xpbar"><i style="width:${Math.round((x.into / x.need) * 100)}%"></i></div>
       <div class="small muted">${x.into} / ${x.need} XP to level ${x.level + 1}</div>
-      <div class="small" style="margin-top:4px"><span class="streak">🔥 ${s.current}-day streak</span>${s.doneToday ? '' : ' <span class="muted">· study today to keep it</span>'}</div>
-    </div></a>`);
-}
-
-function todoCard() {
-  const unrev = trades.filter((t) => !t.open && planStatus(t) == null).length;
-  const noRules = state.settings.patterns.flatMap((g) => [g.group]).filter((k) => !(pbRules(k).criteria || []).length).length;
-  const ch = G.challenges(state, trades, planStatus).list.filter((c) => !c.done && !c.failed).sort((a, b) => b.have / b.need - a.have / a.need)[0];
-  const items = [];
-  if (!state.settings.patterns.length) items.push(['#playbook', '🧭', 'Create your first pattern', 'Your playbook starts here']);
-  if (unrev) items.push(['#trades?unreviewed=1', '📝', `Review ${unrev} trade${unrev > 1 ? 's' : ''}`, 'Pattern + plan respected · +10 XP each']);
-  if (noRules) items.push(['#playbook', '📐', `Write rules for ${noRules} pattern${noRules > 1 ? 's' : ''}`, '+20 XP each']);
-  const hq = huntQueue().length;
-  if (state.settings.patterns.length && (hq || state.library.length < 30)) items.push(['#hunt', '🔎', hq ? `Pattern hunt: ${hq} charts waiting` : 'Start a pattern hunt', 'Classify real big-move days · +5 XP each']);
-  const chLink = { hunt10: '#hunt', lib5: '#hunt', sim3: '#sim', mystery5: '#sim', quiz10: '#train', quiz8ok: '#train', rules: '#playbook', review: '#trades?unreviewed=1' };
-  if (ch) items.push([chLink[ch.id] || '#progress', '🎯', ch.title, `${Math.min(ch.have, ch.need)}/${ch.need} · +50 XP`]);
-  if (state.library.length || hq) items.push(['#sim', '🎮', 'Play a mystery chart', 'Simulator · +10 XP']);
-  if (!items.length) return;
-  html(`<div class="card todo"><h2>Today</h2><div class="list" style="background:transparent;border:0;box-shadow:none">${items.slice(0, 4).map(([h, ic, t, m]) => `<a class="item" href="${h}"><div class="row" style="gap:12px"><span style="font-size:22px">${ic}</span><div><b>${esc(t)}</b><div class="meta">${esc(m)}</div></div></div><span class="muted">›</span></a>`).join('')}</div></div>`);
+      <div class="small" style="margin-top:4px"><span class="streak">🔥 ${s.current}-day streak</span> <span class="muted">· best ${s.best}</span></div>
+    </div></div>`);
 }
 
 function progress() {
