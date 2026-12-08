@@ -246,8 +246,8 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
     lvlLines.forEach((l) => candles.removePriceLine(l));
     lvlLines = [];
     if (opt('o-lvl')) {
-      if (levels.prevClose) lvlLines.push(candles.createPriceLine({ price: levels.prevClose, color: '#9c9c9c', lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: 'prev close' }));
-      if (levels.pmh && nowT >= levels.open930) lvlLines.push(candles.createPriceLine({ price: levels.pmh, color: '#f2a600', lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: 'PM high' }));
+      if (levels.prevClose) lvlLines.push(candles.createPriceLine({ price: levels.prevClose, color: '#b9a7d9', lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: 'prev close' }));
+      if (levels.pmh && nowT >= levels.open930) lvlLines.push(candles.createPriceLine({ price: levels.pmh, color: '#ff8a3d', lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: 'PM high' }));
     }
   };
 
@@ -263,13 +263,13 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
       candles.setData(data.slice(0, idx).concat(data[idx] ? [shown(data[idx], idx)] : []));
       bgS.setData(data.slice(0, idx + 1).map(bgPoint));
       vwapS.setData(opt('o-vwap') ? data.slice(0, idx + 1).map(vwapPoint) : []);
-      vol.setData(data.slice(0, idx + 1).map((b) => ({ time: b.time, value: b.v, color: b.close >= b.open ? 'rgba(10,172,35,.35)' : 'rgba(220,60,61,.35)' })));
+      vol.setData(data.slice(0, idx + 1).map((b) => ({ time: b.time, value: b.v, color: b.close >= b.open ? 'rgba(34,211,154,.38)' : 'rgba(255,77,109,.38)' })));
     } else {
       const b = shown(data[idx], idx);
       candles.update(b);
       bgS.update(bgPoint(b));
       if (opt('o-vwap') && sub >= TICKS - 1) vwapS.update(vwapPoint(b));
-      vol.update({ time: b.time, value: b.v, color: b.close >= b.open ? 'rgba(10,172,35,.35)' : 'rgba(220,60,61,.35)' });
+      vol.update({ time: b.time, value: b.v, color: b.close >= b.open ? 'rgba(34,211,154,.38)' : 'rgba(255,77,109,.38)' });
     }
     const span = Math.round(390 / +tf / 2) + 10;
     chart.timeScale().setVisibleLogicalRange({ from: idx - span, to: idx + 8 });
@@ -341,7 +341,7 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
       candles = chart.addSeries(CandlestickSeries, { upColor: c.up, downColor: c.down, borderVisible: false, wickUpColor: c.up, wickDownColor: c.down });
       vol = chart.addSeries(HistogramSeries, { priceScaleId: 'vol', priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false });
       chart.priceScale('vol').applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
-      vwapS = chart.addSeries(LineSeries, { color: '#e76624', lineWidth: 2, lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false, title: 'VWAP' });
+      vwapS = chart.addSeries(LineSeries, { color: '#ffd23d', lineWidth: 2, lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false, title: 'VWAP' });
       markersApi = createSeriesMarkers(candles, []);
     }
     render(true);

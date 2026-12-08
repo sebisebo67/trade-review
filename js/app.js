@@ -3,6 +3,7 @@ import * as S from './store.js';
 import { lineChart } from './charts.js';
 import { mountReplay, prefetchAll, getKeys, setKeys } from './replay.js';
 import * as Sync from './sync.js';
+import * as G from './game.js';
 
 // ---------- State ----------
 
@@ -31,6 +32,7 @@ let syncReady = false;
 let dirtyBeforeSync = false;
 async function save() {
   recompute();
+  checkRewards();
   await S.set('state', state);
   if (Sync.getUser()) {
     if (!syncReady) dirtyBeforeSync = true;
@@ -139,11 +141,11 @@ function route() {
   const [path, query] = h.split('?');
   const params = new URLSearchParams(query || '');
   const [name, arg] = path.split('/');
-  const tab = { journal: 'journal', dash: 'journal', calendar: 'journal', trades: 'trades', trade: 'trades', import: 'trades', add: 'trades',
+  const tab = { journal: 'journal', progress: 'journal', dash: 'journal', calendar: 'journal', trades: 'trades', trade: 'trades', import: 'trades', add: 'trades',
     playbook: 'playbook', patterns: 'playbook', pb: 'playbook', library: 'playbook', lib: 'playbook', libadd: 'playbook', train: 'playbook', sim: 'playbook',
     settings: 'settings', more: 'settings' }[name] || 'journal';
   document.querySelectorAll('.tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
-  const views = { journal, dash: journal, calendar: journal, patterns: playbook, playbook, pb: pbDetail, train, sim: simView,
+  const views = { journal, progress, dash: journal, calendar: journal, patterns: playbook, playbook, pb: pbDetail, train, sim: simView,
     trades: tradeList, trade: tradeDetail, more, settings: more, import: importView, add: addTrade, library, lib: libDetail, libadd: libAdd };
   const fn = views[name] || journal;
   filtersEl.style.display = ['journal', 'dash', 'calendar', 'trades', 'playbook', 'patterns', 'pb'].includes(name) || !views[name] ? '' : 'none';
@@ -169,6 +171,8 @@ function statTile(k, v, s, c = '') {
 
 function journal() {
   setTitle('Journal');
+  profileCard();
+  todoCard();
   if (!trades.length) return emptyState();
   dash();
   calendar(true);
@@ -327,6 +331,7 @@ function tradeList(_, params) {
   if (pattern) { list = list.filter((t) => state.tags[t.id]?.pattern === pattern); heading = patternLabel(pattern); }
   if (group) { list = list.filter((t) => C.patternGroup(state.tags[t.id]?.pattern) === group); heading = group; }
   if (params.get('untagged')) { list = list.filter((t) => !state.tags[t.id]?.pattern); heading = 'Trades without a pattern'; }
+  if (params.get('unreviewed')) { list = list.filter((t) => !t.open && planStatus(t) == null); heading = 'Trades to review'; }
   const q = params.get('q') || '';
   if (q) list = list.filter((t) => t.symbol.includes(q.toUpperCase()));
   list = list.slice().reverse();
@@ -422,10 +427,12 @@ function tradeDetail(id) {
     const opt = (id) => (document.getElementById(id) ? v(id).replace(',', '.') : '');
     const checks = {};
     document.querySelectorAll('#checks input[data-c]').forEach((c) => { if (c.checked) checks[c.dataset.c] = true; });
+    const wasReviewed = planStatus(t) != null;
     const n = { pattern: v('pattern'), stop: v('stop').replace(',', '.'), target: v('target').replace(',', '.'), locate: opt('locate'), borrow: opt('borrow'), notes: document.getElementById('notes').value,
       checks, mistakes: [...document.querySelectorAll('#mistakes .chip.on')].map((c) => c.dataset.v), grade: document.querySelector('#grade .chip.on')?.dataset.v || '',
       plan: document.querySelector('#plan .chip.on')?.dataset.v || '' };
     state.tags[t.id] = n;
+    if (!wasReviewed && planStatus(t) != null) G.logActivity(state.settings, 'review');
     await save();
     const mm = C.tradeMetrics(t, n);
     if (!document.body.contains(savedEl)) return; // page changed meanwhile
@@ -514,7 +521,7 @@ function more() {
       <p class="small muted">${Sync.getUser() ? 'Cloud sync is on, so this also deletes the data on your other devices. ' : ''}${state.fills.length} imported fills · ${state.manual.length} manual trades · ${trades.length} trades in total · ${state.library.length} library charts.</p>
       <button class="danger" id="wipe">Delete all data on this device</button>
     </div>
-    <p class="small muted" style="text-align:center">Trade Review · version 12 · works offline</p>
+    <p class="small muted" style="text-align:center">Trade Review · version 13 · works offline</p>
   `);
   document.getElementById('backup').onclick = async () => {
     const data = { app: 'trade-review', version: 1, exported: new Date().toISOString(), state };
@@ -963,6 +970,7 @@ function libAdd(_, params) {
       created: new Date().toISOString(),
     };
     state.library.push(e);
+    G.logActivity(state.settings, 'lib');
     await save();
     location.hash = '#lib/' + encodeURIComponent(e.id);
   };
@@ -1175,7 +1183,8 @@ function playbook() {
     const hasRules = (pbRules(key).criteria || []).length;
     return `<a class="item" href="#pb/${encodeURIComponent(key)}" style="${sub ? 'padding-left:28px' : ''}">
       <div><div class="${sub ? '' : 'sym'}">${sub ? '› ' : ''}${esc(name)}</div>
-      <div class="meta">${st.count} trades · win ${pct(st.winRate)} · ${st.avgR == null ? '' : num(st.avgR, 2) + 'R · '}${ex} example${ex === 1 ? '' : 's'}${hasRules ? '' : ' · <span class="badge warn">no rules yet</span>'}</div></div>
+      <div class="meta">${st.count} trades · win ${pct(st.winRate)} · ${st.avgR == null ? '' : num(st.avgR, 2) + 'R · '}${ex} example${ex === 1 ? '' : 's'}${hasRules ? '' : ' · <span class="badge warn">no rules yet</span>'}</div>
+      <div style="margin-top:4px"><span class="edge ${G.edgeLabel(st).cls}">${G.edgeLabel(st).text}</span></div></div>
       <div class="amt ${cls(st.total)}">${st.count ? money(st.total) : '<span class="muted">›</span>'}</div></a>`;
   };
   const imp = C.summarize(list.filter((t) => state.tags[t.id]?.pattern === C.IMPULSE), state.tags);
@@ -1202,7 +1211,7 @@ function pbDetail(key) {
   html(`
     ${!isGroup && !impulse ? `<div class="small muted" style="margin-bottom:8px"><a href="#pb/${encodeURIComponent(C.patternGroup(key))}">‹ ${esc(C.patternGroup(key))}</a></div>` : ''}
     ${impulse ? '<div class="note">Trades that match none of your setups. They always count as “plan not respected”. The goal is to bring this number to zero.</div><div class="spacer"></div>' : ''}
-    <div class="card"><h2>Your results</h2>${miniStats(st)}
+    <div class="card"><div class="row between"><h2 style="margin:0">Your results</h2>${impulse ? '' : `<span class="edge ${G.edgeLabel(st).cls}">${G.edgeLabel(st).text}</span>`}</div><div class="spacer"></div>${miniStats(st)}
       ${followed.length || broken.length ? `<div class="sub"><div class="mini" style="grid-template-columns:1fr 1fr">
         <div><div class="k">Plan followed (${followed.length})</div><div class="v ${cls(sf.avgPnl)}">${money(sf.avgPnl)} <span class="small muted">avg · win ${pct(sf.winRate)}</span></div></div>
         <div><div class="k">Plan broken (${broken.length})</div><div class="v ${cls(sb.avgPnl)}">${money(sb.avgPnl)} <span class="small muted">avg · win ${pct(sb.winRate)}</span></div></div>
@@ -1237,6 +1246,7 @@ function pbDetail(key) {
       entry: document.getElementById('r-entry').value.trim(), stop: document.getElementById('r-stop').value.trim(),
       target: document.getElementById('r-target').value.trim(), notes: document.getElementById('r-notes').value,
     };
+    G.logActivity(state.settings, 'rules');
     await save();
     const rs = document.getElementById('r-saved'); if (rs) rs.textContent = 'Saved';
   };
@@ -1298,7 +1308,12 @@ function train(_, params) {
   // Avoid repeating the last few charts.
   ui.recent = ui.recent || [];
   const fresh = pool.filter((e) => !ui.recent.includes(e.id));
-  const e = (fresh.length ? fresh : pool)[Math.floor(Math.random() * (fresh.length ? fresh.length : pool.length))];
+  // Spaced repetition: charts you missed come back more often.
+  const cand = fresh.length ? fresh : pool;
+  const w = cand.map((x) => 1 + 2 * ((tr.miss || {})[x.id] || 0));
+  let r = Math.random() * w.reduce((a, b) => a + b, 0), k = 0;
+  while (k < cand.length - 1 && (r -= w[k]) > 0) k++;
+  const e = cand[k];
   ui.recent = [e.id, ...ui.recent].slice(0, Math.min(5, pool.length - 1));
   // Answer choices: the leaf patterns in play (the group itself if the example is tagged at group level).
   let choices = leafPatterns();
@@ -1314,6 +1329,8 @@ function train(_, params) {
     const ok = b.dataset.v === e.pattern;
     tr.n++; if (ok) tr.ok++;
     const by = (tr.by[e.pattern] ||= { n: 0, ok: 0 }); by.n++; if (ok) by.ok++;
+    const miss = (tr.miss ||= {}); miss[e.id] = Math.max(0, (miss[e.id] || 0) + (ok ? -1 : 2));
+    G.logActivity(state.settings, 'quiz'); if (ok) G.logActivity(state.settings, 'quizOk');
     await save();
     document.querySelectorAll('#ans .chip').forEach((c) => { if (c.dataset.v === e.pattern) c.classList.add('on'); else if (c === b) c.classList.add('bad', 'on'); });
     document.getElementById('reveal').innerHTML = `<div class="spacer"></div>
@@ -1409,7 +1426,7 @@ function simView(id, params) {
     sim: true, realTrades: real,
     onSimEnd: async (sum, box) => {
       const rec = { id: 's' + Date.now().toString(36), libId: e.id || '', symbol: e.symbol, date: e.date, pattern: e.pattern || (real[0] && state.tags[real[0].id]?.pattern) || '', pnl: sum.pnl, r: sum.r, fills: sum.fills, created: new Date().toISOString() };
-      if (sum.fills.length) { state.sims.push(rec); await save(); }
+      if (sum.fills.length) { state.sims.push(rec); G.logActivity(state.settings, 'sim'); await save(); }
       const rp = real.reduce((a, t) => a + (t.open ? 0 : t.pnl), 0);
       const rg = real.reduce((a, t) => a + (t.open ? 0 : t.gross), 0);
       const avg = (fills, side) => { const f = fills.filter((x) => x.side === side); const q = f.reduce((a, x) => a + x.qty, 0); return q ? f.reduce((a, x) => a + x.qty * x.price, 0) / q : null; };
@@ -1431,4 +1448,99 @@ function simView(id, params) {
       box.querySelector('#again').onclick = () => route();
     },
   });
+}
+
+// ---------- Gamification UI ----------
+
+function toast(text, big) {
+  const t = document.createElement('div');
+  t.className = 'toast' + (big ? ' big' : '');
+  t.textContent = text;
+  document.body.append(t);
+  setTimeout(() => t.remove(), big ? 3200 : 2200);
+}
+function confetti() {
+  const c = document.createElement('div');
+  c.className = 'confetti';
+  const cols = ['#ff3d8b', '#ff8a3d', '#ffd23d', '#2ee6ff', '#8b5cf6', '#41f0a8'];
+  for (let i = 0; i < 70; i++) {
+    const p = document.createElement('i');
+    p.style.left = Math.random() * 100 + 'vw';
+    p.style.background = cols[i % cols.length];
+    p.style.animationDelay = Math.random() * 0.5 + 's';
+    p.style.animationDuration = 1.2 + Math.random() * 1.2 + 's';
+    c.append(p);
+  }
+  document.body.append(c);
+  setTimeout(() => c.remove(), 3000);
+}
+
+// Called on every save: weekly challenges, level-ups and new badges.
+function checkRewards() {
+  const st = state.settings;
+  const ch = G.challenges(state, trades, planStatus);
+  const newCh = G.recordChallenges(st, ch);
+  const xp = G.xpBreakdown(state, trades, planStatus);
+  const ctx = G.badgeContext(state, trades, planStatus);
+  const unlocked = G.BADGES.filter((b) => b.test(ctx)).map((b) => b.id);
+  const first = st.lastLevel == null;
+  const seen = new Set(st.badgesSeen || []);
+  const fresh = unlocked.filter((id) => !seen.has(id));
+  st.badgesSeen = unlocked.concat([...seen].filter((id) => !unlocked.includes(id)));
+  if (first) { st.lastLevel = xp.level; return; }
+  if (xp.level > st.lastLevel) { setTimeout(() => { toast(`Level ${xp.level} · ${xp.rank}!`, true); confetti(); }, 150); }
+  st.lastLevel = Math.max(st.lastLevel, xp.level);
+  if (newCh) setTimeout(() => toast(`Weekly challenge complete · +50 XP`), 600);
+  fresh.forEach((id, i) => { const b = G.BADGES.find((x) => x.id === id); setTimeout(() => { toast(`Badge unlocked · ${b.name}`); confetti(); }, 900 + i * 1200); });
+}
+
+function levelRing(x) {
+  const r = 32, c = 2 * Math.PI * r, f = Math.min(1, x.into / x.need);
+  return `<div class="lvl"><svg viewBox="0 0 74 74"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff3d8b"/><stop offset=".6" stop-color="#ff8a3d"/><stop offset="1" stop-color="#ffd23d"/></linearGradient></defs>
+    <circle cx="37" cy="37" r="${r}" fill="none" stroke="rgba(255,255,255,.08)" stroke-width="7"/>
+    <circle cx="37" cy="37" r="${r}" fill="none" stroke="url(#lg)" stroke-width="7" stroke-linecap="round" stroke-dasharray="${c * f} ${c}"/></svg><b>${x.level}</b></div>`;
+}
+
+function profileCard() {
+  const x = G.xpBreakdown(state, trades, planStatus);
+  const s = x.streak;
+  html(`<a class="card profile" href="#progress">
+    ${levelRing(x)}
+    <div><div class="rank">${x.rank}</div>
+      <div class="xpbar"><i style="width:${Math.round((x.into / x.need) * 100)}%"></i></div>
+      <div class="small muted">${x.into} / ${x.need} XP to level ${x.level + 1}</div>
+      <div class="small" style="margin-top:4px"><span class="streak">🔥 ${s.current}-day streak</span>${s.doneToday ? '' : ' <span class="muted">· study today to keep it</span>'}</div>
+    </div></a>`);
+}
+
+function todoCard() {
+  const unrev = trades.filter((t) => !t.open && planStatus(t) == null).length;
+  const noRules = state.settings.patterns.flatMap((g) => [g.group]).filter((k) => !(pbRules(k).criteria || []).length).length;
+  const ch = G.challenges(state, trades, planStatus).list.filter((c) => !c.done && !c.failed).sort((a, b) => b.have / b.need - a.have / a.need)[0];
+  const items = [];
+  if (!state.settings.patterns.length) items.push(['#playbook', '🧭', 'Create your first pattern', 'Your playbook starts here']);
+  if (unrev) items.push(['#trades?unreviewed=1', '📝', `Review ${unrev} trade${unrev > 1 ? 's' : ''}`, 'Pattern + plan respected · +10 XP each']);
+  if (noRules) items.push(['#playbook', '📐', `Write rules for ${noRules} pattern${noRules > 1 ? 's' : ''}`, '+20 XP each']);
+  if (ch) items.push(['#progress', '🎯', ch.title, `${Math.min(ch.have, ch.need)}/${ch.need} · +50 XP`]);
+  if (state.library.length) items.push(['#sim', '🎮', 'Play a mystery chart', 'Simulator · +10 XP']);
+  if (!items.length) return;
+  html(`<div class="card todo"><h2>Today</h2><div class="list" style="background:transparent;border:0;box-shadow:none">${items.slice(0, 4).map(([h, ic, t, m]) => `<a class="item" href="${h}"><div class="row" style="gap:12px"><span style="font-size:22px">${ic}</span><div><b>${esc(t)}</b><div class="meta">${esc(m)}</div></div></div><span class="muted">›</span></a>`).join('')}</div></div>`);
+}
+
+function progress() {
+  setTitle('Progress');
+  const x = G.xpBreakdown(state, trades, planStatus);
+  const ch = G.challenges(state, trades, planStatus);
+  const ctx = G.badgeContext(state, trades, planStatus);
+  profileCard();
+  html(`<div class="card"><h2>Weekly challenges</h2>
+      ${ch.list.map((c) => `<div class="challenge ${c.done ? 'done' : ''}"><div class="row between"><b>${c.done ? '✅ ' : c.failed ? '❌ ' : ''}${esc(c.title)}</b><span class="small muted">+50 XP</span></div>
+        <div class="xpbar"><i style="width:${Math.min(100, Math.round((c.have / c.need) * 100))}%"></i></div><div class="small muted">${Math.min(c.have, c.need)}/${c.need} · ${esc(c.note)}</div></div>`).join('')}
+      <p class="small muted">New challenges every Monday.</p></div>
+    <div class="card"><h2>Badges · ${G.BADGES.filter((b) => b.test(ctx)).length}/${G.BADGES.length}</h2>
+      <div class="badges">${G.BADGES.map((b, i) => `<div class="bdg ${b.test(ctx) ? '' : 'locked'}">${G.badgeSvg(b, i)}<b>${esc(b.name)}</b>${esc(b.desc)}</div>`).join('')}</div></div>
+    <div class="card"><h2>How you earn XP</h2><div class="table-wrap"><table>
+      ${x.parts.map(([k, n, w]) => `<tr><td>${k}</td><td style="text-align:right">${n} × ${w}</td><td style="text-align:right"><b>${n * w}</b></td></tr>`).join('')}
+      <tr><td><b>Total</b></td><td></td><td style="text-align:right"><b>${x.xp} XP</b></td></tr></table></div>
+      <p class="small muted">XP rewards the process (reviewing, studying, respecting your plan), never profit. Best streak: ${x.streak.best} days.</p></div>`);
 }
