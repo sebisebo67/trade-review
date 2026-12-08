@@ -108,22 +108,33 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
         <label class="small muted">Stop (optional)<input id="sim-stop" inputmode="decimal" placeholder="price"></label>
       </div>
       <div class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap">
-        <button class="sim-short" id="sim-sell">Short / Sell</button>
-        <button class="sim-buy" id="sim-buy">Buy / Cover</button>
-        <button class="secondary" id="sim-flat">Flatten</button>
-        <button class="secondary" id="sim-end">End</button>
+        <button class="sim-buy" id="sim-buy">Buy</button>
+        <button class="sim-short" id="sim-sell">Sell</button>
+        <button class="sim-short" id="sim-short">Short</button>
+        <button class="sim-buy" id="sim-cover">Cover</button>
       </div>
-      <div class="small muted" style="margin-top:6px">Orders fill at the close of the current bar. A stop fills when a bar touches it.</div>
+      <div class="row" style="gap:6px;margin-top:6px"><button class="secondary" id="sim-flat">Flatten</button><button class="secondary" id="sim-end">End session</button></div>
+      <div class="small muted" style="margin-top:6px">Orders fill instantly at the live price. Each bar plays out open → high/low → close. A stop fills as soon as the price touches it.</div>
       <div id="sim-sum"></div>
     </div>` : ''}`;
   const stat = slot.querySelector('#rstat');
   const box = slot.querySelector('#lw');
   let chart, candles, vol, vwapS, bgS, markersApi, lines = [], lvlLines = [], data = [], idx = 0, timer = null, startIdx = 0;
   let levels = { pmh: null, prevClose: null, open930: 0 };
+  // In the simulator each bar plays out in ticks (open → low/high → high/low → close) so orders fill at a live price.
+  const TICKS = opts.sim ? 4 : 1;
+  let sub = TICKS - 1;
+  const path = (b) => (b.close >= b.open ? [b.open, b.low, b.high, b.close] : [b.open, b.high, b.low, b.close]);
+  const shown = (b, i) => {
+    if (i !== idx || sub >= TICKS - 1) return b;
+    const p = path(b).slice(0, sub + 1);
+    return { time: b.time, open: b.open, high: Math.max(...p), low: Math.min(...p), close: p[p.length - 1], v: b.v * ((sub + 1) / TICKS), vwap: b.vwap };
+  };
+  const curPrice = () => { const b = data[idx]; return b ? (sub >= TICKS - 1 ? b.close : path(b)[sub]) : 0; };
   const opt = (id) => !!slot.querySelector('#' + id)?.checked;
   // ---- simulator state
   const sim = { pos: 0, avg: 0, realized: 0, fills: [], stop: null, firstRisk: null, ended: false, revealed: !opts.sim };
-  const simFill = (side, qty, price, why = '') => {
+  const simFill = (side, qty, price = curPrice(), why = '') => {
     const b = data[idx];
     const sgn = side === 'buy' ? 1 : -1;
     let q = qty;
@@ -143,26 +154,32 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
     sim.fills.push({ time: b.time, side, qty, price: +price.toFixed(4), why });
     simUI();
   };
-  const simUnreal = () => { const b = data[idx]; return b && sim.pos ? (sim.pos > 0 ? b.close - sim.avg : sim.avg - b.close) * Math.abs(sim.pos) : 0; };
+  const simUnreal = () => { const px = curPrice(); return px && sim.pos ? (sim.pos > 0 ? px - sim.avg : sim.avg - px) * Math.abs(sim.pos) : 0; };
   const simUI = () => {
     if (!opts.sim) return;
     const tot = sim.realized + simUnreal();
     const el = slot.querySelector('#sim-pnl');
     el.textContent = (tot < 0 ? '−$' : tot > 0 ? '+$' : '$') + Math.abs(tot).toFixed(2);
     el.className = 'sim-pnl ' + (tot > 0 ? 'pos' : tot < 0 ? 'neg' : '');
-    slot.querySelector('#sim-pos').textContent = sim.pos ? `${sim.pos > 0 ? 'Long' : 'Short'} ${Math.abs(sim.pos)} @ ${sim.avg.toFixed(2)}${sim.stop ? ` · stop ${sim.stop}` : ''}` : 'Flat';
+    slot.querySelector('#sim-pos').textContent = (sim.pos ? `${sim.pos > 0 ? 'Long' : 'Short'} ${Math.abs(sim.pos)} @ ${sim.avg.toFixed(2)}${sim.stop ? ` · stop ${sim.stop}` : ''}` : 'Flat') + ` · price ${curPrice().toFixed(2)}`;
+    if (!sim.ended) {
+      const en = { 'sim-buy': sim.pos >= 0, 'sim-sell': sim.pos > 0, 'sim-short': sim.pos <= 0, 'sim-cover': sim.pos < 0, 'sim-flat': sim.pos !== 0 };
+      for (const [id, on] of Object.entries(en)) slot.querySelector('#' + id).disabled = !on;
+    }
   };
-  // run stops on a newly revealed bar
+  // run the stop on each tick (a gap through the stop fills at the gap price)
   const simOnBar = () => {
     if (!opts.sim || sim.ended || !sim.pos || !sim.stop) return;
-    const b = data[idx];
-    if (sim.pos < 0 && b.high >= sim.stop) simFill('buy', Math.abs(sim.pos), Math.max(sim.stop, b.open), 'stop');
-    else if (sim.pos > 0 && b.low <= sim.stop) simFill('sell', sim.pos, Math.min(sim.stop, b.open), 'stop');
+    const px = curPrice();
+    if (sim.pos < 0 && px >= sim.stop) simFill('buy', Math.abs(sim.pos), sub === 0 ? Math.max(sim.stop, px) : sim.stop, 'stop');
+    else if (sim.pos > 0 && px <= sim.stop) simFill('sell', sim.pos, sub === 0 ? Math.min(sim.stop, px) : sim.stop, 'stop');
   };
+  const advance = () => { if (sub < TICKS - 1) sub++; else { idx++; sub = TICKS > 1 ? 0 : TICKS - 1; } simOnBar(); };
+  const atEnd = () => idx >= data.length - 1 && sub >= TICKS - 1;
   const simEnd = () => {
     if (sim.ended) return;
     stop();
-    if (sim.pos) simFill(sim.pos < 0 ? 'buy' : 'sell', Math.abs(sim.pos), data[idx].close, 'end');
+    if (sim.pos) simFill(sim.pos < 0 ? 'buy' : 'sell', Math.abs(sim.pos), curPrice(), 'end');
     sim.ended = true; sim.revealed = true;
     slot.querySelectorAll('#sim button').forEach((b) => (b.disabled = true));
     const sells = sim.fills.filter((f) => f.side === 'sell'), buys = sim.fills.filter((f) => f.side === 'buy');
@@ -243,15 +260,15 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
 
   const render = (full) => {
     if (full) {
-      candles.setData(data.slice(0, idx + 1));
+      candles.setData(data.slice(0, idx).concat(data[idx] ? [shown(data[idx], idx)] : []));
       bgS.setData(data.slice(0, idx + 1).map(bgPoint));
       vwapS.setData(opt('o-vwap') ? data.slice(0, idx + 1).map(vwapPoint) : []);
       vol.setData(data.slice(0, idx + 1).map((b) => ({ time: b.time, value: b.v, color: b.close >= b.open ? 'rgba(10,172,35,.35)' : 'rgba(220,60,61,.35)' })));
     } else {
-      const b = data[idx];
+      const b = shown(data[idx], idx);
       candles.update(b);
       bgS.update(bgPoint(b));
-      if (opt('o-vwap')) vwapS.update(vwapPoint(b));
+      if (opt('o-vwap') && sub >= TICKS - 1) vwapS.update(vwapPoint(b));
       vol.update({ time: b.time, value: b.v, color: b.close >= b.open ? 'rgba(10,172,35,.35)' : 'rgba(220,60,61,.35)' });
     }
     const span = Math.round(390 / +tf / 2) + 10;
@@ -264,15 +281,14 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
 
   const stop = () => { clearInterval(timer); timer = null; slot.querySelector('#pp').textContent = 'Play'; };
   const play = () => {
-    if (idx >= data.length - 1) return;
+    if (atEnd()) return;
     const spd = +slot.querySelector('#spd').value;
     clearInterval(timer);
     timer = setInterval(() => {
-      if (idx >= data.length - 1) { stop(); if (opts.sim) simEnd(); return; }
-      idx++;
-      simOnBar();
+      if (atEnd()) { stop(); if (opts.sim) simEnd(); return; }
+      advance();
       render(false);
-    }, 1000 / spd);
+    }, 1000 / (spd * TICKS));
     slot.querySelector('#pp').textContent = 'Pause';
   };
 
@@ -308,7 +324,7 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
     const startT = slot.querySelector('#from').value === 'pm' ? dayStart + 4 * 3600 : Math.min(open930, firstFill - 1800);
     startIdx = data.findIndex((b) => b.time >= startT);
     if (startIdx < 0) startIdx = data.length - 1;
-    idx = startIdx;
+    idx = startIdx; sub = TICKS - 1;
     if (!chart) {
       const c = colors();
       chart = createChart(box, {
@@ -340,7 +356,12 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
     load();
   };
   slot.querySelector('#pp').onclick = () => (timer ? stop() : play());
-  slot.querySelector('#sf').onclick = () => { stop(); if (idx < data.length - 1) { idx++; simOnBar(); render(false); } };
+  slot.querySelector('#sf').onclick = () => {
+    stop();
+    if (atEnd()) return;
+    const target = sub >= TICKS - 1 ? idx + 1 : idx;
+    while (!atEnd() && !(idx === target && sub >= TICKS - 1)) { advance(); render(false); }
+  };
   slot.querySelector('#sb').onclick = () => { stop(); if (idx > 0) { idx--; render(true); } };
   slot.querySelector('#rs').onclick = () => { stop(); idx = startIdx; render(true); };
   slot.querySelector('#all').onclick = () => {
@@ -356,9 +377,12 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
     slot.querySelector('#spd').insertAdjacentHTML('afterbegin', '<option value="0.2">Slow · 1 bar / 5 s</option>');
     const qty = () => Math.max(1, parseInt(slot.querySelector('#sim-qty').value, 10) || 100);
     slot.querySelector('#sim-qty').onchange = () => { settings.simQty = qty(); saveSettings(); };
-    slot.querySelector('#sim-sell').onclick = () => { if (data[idx]) simFill('sell', qty(), data[idx].close); drawMarkers(); };
-    slot.querySelector('#sim-buy').onclick = () => { if (data[idx]) simFill('buy', qty(), data[idx].close); drawMarkers(); };
-    slot.querySelector('#sim-flat').onclick = () => { if (sim.pos) simFill(sim.pos < 0 ? 'buy' : 'sell', Math.abs(sim.pos), data[idx].close); drawMarkers(); };
+    const go = (side, q) => { if (data[idx] && q > 0) simFill(side, q); drawMarkers(); };
+    slot.querySelector('#sim-buy').onclick = () => go('buy', qty());
+    slot.querySelector('#sim-sell').onclick = () => go('sell', Math.min(qty(), Math.max(0, sim.pos)));
+    slot.querySelector('#sim-short').onclick = () => go('sell', qty());
+    slot.querySelector('#sim-cover').onclick = () => go('buy', Math.min(qty(), Math.max(0, -sim.pos)));
+    slot.querySelector('#sim-flat').onclick = () => { if (sim.pos) go(sim.pos < 0 ? 'buy' : 'sell', Math.abs(sim.pos)); };
     slot.querySelector('#sim-stop').onchange = (e) => { const v = parseFloat(e.target.value.replace(',', '.')); if (sim.pos) sim.stop = v > 0 ? v : null; simUI(); };
     slot.querySelector('#sim-end').onclick = simEnd;
   }

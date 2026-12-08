@@ -1,11 +1,8 @@
 // Pure logic: CSV parsing, column guessing, fill normalisation, fill-to-trade
 // matching and statistics. No DOM access, so it can be tested with Node.
 
-export const DEFAULT_PATTERNS = [
-  { group: '1st Green Day Short', items: ['Gap Up short', 'Pop & Drop short', 'Late Day short'] },
-  { group: 'Multi-Day Short', items: ['Front side short', '1st Red Day short', 'Over-Extended Gap Down short'] },
-  { group: 'Bounce Short', items: [] },
-];
+// No preset patterns: every trader builds their own playbook.
+export const IMPULSE = '__impulse';
 
 export const SOURCES = {
   tv_paper: 'TradingView · Paper account',
