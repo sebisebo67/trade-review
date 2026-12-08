@@ -11,6 +11,7 @@ const state = {
   manual: [],
   tags: {},
   library: [],
+  sims: [],
   settings: { patterns: [], mappings: {} },
 };
 let trades = [];
@@ -20,6 +21,7 @@ async function load() {
   const saved = await S.get('state');
   if (saved) Object.assign(state, saved, { settings: { ...state.settings, ...(saved.settings || {}) } });
   state.library = state.library || [];
+  state.sims = state.sims || [];
   const u = await S.get('ui');
   if (u) Object.assign(ui, u, { calMonth: null });
   recompute();
@@ -48,6 +50,9 @@ async function onRemote(remote) {
     const lib = new Map((remote.library || []).map((e) => [e.id, e]));
     for (const e of state.library) if (!lib.has(e.id) || dirtyBeforeSync) lib.set(e.id, e);
     state.library = [...lib.values()];
+    const sims = new Map((remote.sims || []).map((e) => [e.id, e]));
+    for (const e of state.sims) if (!sims.has(e.id)) sims.set(e.id, e);
+    state.sims = [...sims.values()];
     const tags = { ...remote.tags };
     for (const [id, t] of Object.entries(state.tags)) if (!tags[id] || dirtyBeforeSync) tags[id] = t;
     state.fills = [...fills.values()];
@@ -63,6 +68,7 @@ async function onRemote(remote) {
     state.manual = remote.manual;
     state.tags = remote.tags;
     state.library = remote.library || [];
+    state.sims = remote.sims || [];
     if (remote.settings) Object.assign(state.settings, remote.settings);
     recompute();
     await S.set('state', state);
@@ -134,10 +140,10 @@ function route() {
   const params = new URLSearchParams(query || '');
   const [name, arg] = path.split('/');
   const tab = { journal: 'journal', dash: 'journal', calendar: 'journal', trades: 'trades', trade: 'trades', import: 'trades', add: 'trades',
-    playbook: 'playbook', patterns: 'playbook', pb: 'playbook', library: 'playbook', lib: 'playbook', libadd: 'playbook', train: 'playbook',
+    playbook: 'playbook', patterns: 'playbook', pb: 'playbook', library: 'playbook', lib: 'playbook', libadd: 'playbook', train: 'playbook', sim: 'playbook',
     settings: 'settings', more: 'settings' }[name] || 'journal';
   document.querySelectorAll('.tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
-  const views = { journal, dash: journal, calendar: journal, patterns: playbook, playbook, pb: pbDetail, train,
+  const views = { journal, dash: journal, calendar: journal, patterns: playbook, playbook, pb: pbDetail, train, sim: simView,
     trades: tradeList, trade: tradeDetail, more, settings: more, import: importView, add: addTrade, library, lib: libDetail, libadd: libAdd };
   const fn = views[name] || journal;
   filtersEl.style.display = ['journal', 'dash', 'calendar', 'trades', 'playbook', 'patterns', 'pb'].includes(name) || !views[name] ? '' : 'none';
@@ -400,6 +406,8 @@ function tradeDetail(id) {
       <tr><th>Time</th><th>Side</th><th>Qty</th><th>Price</th><th>Fees</th></tr>
       ${t.fills.map((f) => `<tr><td>${fmtTime(f.time)}</td><td>${f.side}</td><td>${+f.qty.toFixed(4)}</td><td>${num(f.price, 4)}</td><td>${num(f.fees, 2)}</td></tr>`).join('')}
     </table></div></div>` : ''}
+    <a class="btn" href="#sim?symbol=${encodeURIComponent(t.symbol)}&date=${t.date}">▶ Re-trade this day in the simulator</a>
+    <div class="spacer"></div>
     <a class="btn secondary" href="#libadd?symbol=${encodeURIComponent(t.symbol)}&date=${t.date}&pattern=${encodeURIComponent(tag.pattern || '')}&exchange=${encodeURIComponent(t.exchange || '')}">＋ Add this chart to the library</a>
     <div class="spacer"></div>
     ${t.manual ? '<button class="danger" id="del">Delete this trade</button>' : ''}
@@ -481,7 +489,7 @@ function more() {
       <p class="small muted">${Sync.getUser() ? 'Cloud sync is on, so this also deletes the data on your other devices. ' : ''}${state.fills.length} imported fills · ${state.manual.length} manual trades · ${trades.length} trades in total · ${state.library.length} library charts.</p>
       <button class="danger" id="wipe">Delete all data on this device</button>
     </div>
-    <p class="small muted" style="text-align:center">Trade Review · version 10 · works offline</p>
+    <p class="small muted" style="text-align:center">Trade Review · version 11 · works offline</p>
   `);
   document.getElementById('backup').onclick = async () => {
     const data = { app: 'trade-review', version: 1, exported: new Date().toISOString(), state };
@@ -1014,7 +1022,8 @@ function libDetail(id) {
       <h2>Chart of the day · replay</h2>
       <div id="replay-slot"></div>
       <div class="spacer"></div>
-      <a class="btn secondary" href="${C.tradingViewUrl(fake)}" target="_blank" rel="noopener">Open ${esc(e.symbol)} in TradingView</a>
+      <div class="row" style="flex-wrap:wrap"><a class="btn" href="#sim/${encodeURIComponent(e.id)}">▶ Simulate this day</a><a class="btn secondary" href="${C.tradingViewUrl(fake)}" target="_blank" rel="noopener">Open in TradingView</a></div>
+      ${simHistory((x) => x.libId === e.id)}
     </div>
     <div class="card form">
       <h2>Classification</h2>
@@ -1116,6 +1125,7 @@ function playbook() {
   const tr = state.settings.train || {};
   html(`<div class="grid" style="grid-template-columns:1fr 1fr">
       <a class="stat tile-link" href="#train"><div class="k">Train your eye</div><div class="v" style="font-size:18px">▶ Start a quiz</div><div class="s">${tr.n ? `${Math.round((tr.ok / tr.n) * 100)}% right over ${tr.n} charts` : 'Guess the pattern on your library charts'}</div></a>
+      <a class="stat tile-link" href="#sim"><div class="k">Simulator</div><div class="v" style="font-size:18px">▶ Trade a chart</div><div class="s">${state.sims.length ? `${state.sims.length} sessions · ${money(state.sims.reduce((a, x) => a + x.pnl, 0))}` : 'Random library chart, blind'}</div></a>
       <a class="stat tile-link" href="#library"><div class="k">Library</div><div class="v" style="font-size:18px">${state.library.length} chart${state.library.length === 1 ? '' : 's'}</div><div class="s">All your examples ›</div></a>
     </div><div class="spacer"></div>`);
   if (!P.length) {
@@ -1167,7 +1177,8 @@ function pbDetail(key) {
     <div class="card"><div class="row between"><h2 style="margin:0">Examples (${ex.length})</h2><a class="btn secondary" href="#libadd?pattern=${encodeURIComponent(key)}">＋ Add</a></div>
       <div class="spacer"></div>
       <div class="list">${ex.slice(0, 30).map((e) => `<a class="item" href="#lib/${encodeURIComponent(e.id)}"><div><span class="sym">${esc(e.symbol)}</span><div class="meta">${fmtDate(e.date)}${e.pattern !== key ? ' · ' + esc(patternLabel(e.pattern)) : ''}</div></div><span class="muted">›</span></a>`).join('') || '<div class="item muted">No examples yet.</div>'}</div>
-      ${ex.length ? `<div class="spacer"></div><a class="btn" href="#train?pattern=${encodeURIComponent(key)}">▶ Train on this pattern</a>` : ''}
+      ${ex.length ? `<div class="spacer"></div><div class="row" style="flex-wrap:wrap"><a class="btn" href="#sim?pattern=${encodeURIComponent(key)}">▶ Simulate a random example</a><a class="btn secondary" href="#train?pattern=${encodeURIComponent(key)}">Quiz on this pattern</a></div>` : ''}
+      ${simHistory((x) => matchesPattern(x.pattern, key, isGroup))}
     </div>
     <div class="card"><h2>Trades (${list.length})</h2><div class="list">${list.slice().reverse().slice(0, 50).map(tradeRow).join('') || '<div class="item muted">No trades with this pattern in this period.</div>'}</div></div>`);
   const persist = async () => {
@@ -1282,3 +1293,58 @@ function insights() {
   sheet.querySelector('#sheet-x').onclick = close;
   sheet.querySelectorAll('a').forEach((a) => a.addEventListener('click', close));
 })();
+
+// ---------- Simulator ----------
+
+function simHistory(filter) {
+  const list = state.sims.filter(filter).sort((a, b) => (a.created < b.created ? 1 : -1));
+  if (!list.length) return '';
+  const tot = list.reduce((a, x) => a + x.pnl, 0);
+  return `<div class="spacer"></div><div class="small muted">Simulations: ${list.length} · total <span class="${cls(tot)}">${money(tot)}</span></div>
+    <div class="list" style="margin-top:6px">${list.slice(0, 8).map((x) => `<div class="item"><div><span class="sym">${esc(x.symbol)}</span> <span class="meta">${fmtDate(x.date)}</span><div class="meta">${x.fills.length} orders${x.r != null ? ' · ' + num(x.r, 2) + 'R' : ''} · ${new Date(x.created).toLocaleDateString()}</div></div><div class="amt ${cls(x.pnl)}">${money(x.pnl)}</div></div>`).join('')}</div>`;
+}
+
+function simView(id, params) {
+  setTitle('Simulator');
+  let e = id ? state.library.find((x) => x.id === id) : null;
+  let blind = false;
+  if (!e && params.get('symbol') && params.get('date')) e = { id: '', symbol: params.get('symbol').toUpperCase(), date: params.get('date'), pattern: '' };
+  if (!e) {
+    // random chart from the library (optionally one pattern), shown blind
+    const scope = params.get('pattern') || '';
+    const pool = state.library.filter((x) => !scope || matchesPattern(x.pattern, scope, !scope.includes(' / ')));
+    if (!pool.length) { html(`<div class="card empty-state" style="padding:24px"><h3>Add charts first</h3><p>The simulator replays charts from your library.</p><a class="btn" href="#libadd">＋ Add a chart</a></div>`); return; }
+    e = pool[Math.floor(Math.random() * pool.length)];
+    blind = true;
+  }
+  const real = tradesOn(e.symbol, e.date);
+  html(`<div class="small muted" style="margin-bottom:8px">${blind ? 'Mystery chart: the ticker and date are revealed when you end the session.' : `${esc(e.symbol)} · ${fmtDate(e.date)}${e.pattern ? ' · ' + esc(patternLabel(e.pattern)) : ''}`}${real.length ? ' · you traded this day: your real trade is shown at the end' : ''}</div>
+    <div class="card"><div id="replay-slot"></div></div>`);
+  const fake = { ...libAsTrade(e), hideInfo: blind };
+  mountReplay(document.getElementById('replay-slot'), fake, {}, state.settings, save, {
+    sim: true, realTrades: real,
+    onSimEnd: async (sum, box) => {
+      const rec = { id: 's' + Date.now().toString(36), libId: e.id || '', symbol: e.symbol, date: e.date, pattern: e.pattern || (real[0] && state.tags[real[0].id]?.pattern) || '', pnl: sum.pnl, r: sum.r, fills: sum.fills, created: new Date().toISOString() };
+      if (sum.fills.length) { state.sims.push(rec); await save(); }
+      const rp = real.reduce((a, t) => a + (t.open ? 0 : t.pnl), 0);
+      const rg = real.reduce((a, t) => a + (t.open ? 0 : t.gross), 0);
+      const avg = (fills, side) => { const f = fills.filter((x) => x.side === side); const q = f.reduce((a, x) => a + x.qty, 0); return q ? f.reduce((a, x) => a + x.qty * x.price, 0) / q : null; };
+      const realFills = real.flatMap((t) => t.fills);
+      box.innerHTML = `<div class="spacer"></div><div class="note">
+        <b>${blind ? `${esc(e.symbol)} · ${fmtDate(e.date)}${e.pattern ? ' · ' + esc(patternLabel(e.pattern)) : ''}<br>` : ''}Session result: <span class="${cls(sum.pnl)}">${money(sum.pnl)}</span>${sum.r != null ? ` · ${num(sum.r, 2)}R` : ''}</b>
+        <span class="small"> (before fees)</span>
+        ${sum.fills.length ? '' : '<br>No orders placed.'}
+      </div>
+      ${real.length ? `<div class="spacer"></div><div class="table-wrap"><table>
+        <tr><th></th><th>Simulation</th><th>Real trade</th></tr>
+        <tr><td>First order</td><td>${sum.firstTime || '–'}</td><td>${realFills[0] ? fmtTime(realFills[0].time) : '–'}</td></tr>
+        <tr><td>Avg sell</td><td>${sum.avgSell ? num(sum.avgSell, 2) : '–'}</td><td>${avg(realFills, 'sell') ? num(avg(realFills, 'sell'), 2) : '–'}</td></tr>
+        <tr><td>Avg buy</td><td>${sum.avgBuy ? num(sum.avgBuy, 2) : '–'}</td><td>${avg(realFills, 'buy') ? num(avg(realFills, 'buy'), 2) : '–'}</td></tr>
+        <tr><td>Orders</td><td>${sum.fills.length}</td><td>${realFills.length}</td></tr>
+        <tr><td>P/L before fees</td><td class="${cls(sum.pnl)}">${money(sum.pnl)}</td><td class="${cls(rg)}">${money(rg)}</td></tr>
+      </table></div><p class="small muted">Real net P/L after fees: ${money(rp)}. Real executions are now shown on the chart as REAL arrows, your simulation as SIM dots.</p>` : ''}
+      <div class="row" style="flex-wrap:wrap;margin-top:8px"><button id="again">${blind ? 'Next mystery chart' : 'Try again'}</button>${e.id ? `<a class="btn secondary" href="#lib/${encodeURIComponent(e.id)}">Open chart</a>` : ''}</div>`;
+      box.querySelector('#again').onclick = () => route();
+    },
+  });
+}

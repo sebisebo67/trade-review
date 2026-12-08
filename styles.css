@@ -142,3 +142,9 @@ th { color: var(--ink-2); font-weight: 600; }
 .sheet { position: fixed; inset: 0; z-index: 40; }
 .sheet-bg { position: absolute; inset: 0; background: rgba(0,0,0,.45); }
 .sheet-card { position: absolute; left: 0; right: 0; bottom: 0; background: var(--surface); border-radius: 18px 18px 0 0; padding: 10px 14px calc(14px + var(--safe-b)); max-width: 640px; margin: 0 auto; }
+
+.sim { margin-top: 12px; padding: 12px; border-radius: 12px; background: var(--surface-2); }
+.sim-pnl { font-size: 28px; font-weight: 800; font-variant-numeric: tabular-nums; margin: 4px 0 8px; }
+.sim input { width: 100%; }
+.sim-short { background: var(--neg-fill); } .sim-buy { background: var(--pos-fill); }
+.sim button { flex: 1; min-width: 90px; }

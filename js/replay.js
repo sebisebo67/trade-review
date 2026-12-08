@@ -70,7 +70,7 @@ function errorText(e) {
 
 const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 
-export async function mountReplay(slot, trade, tag, settings, saveSettings) {
+export async function mountReplay(slot, trade, tag, settings, saveSettings, opts = {}) {
   let tf = settings.chartTf || '5';
   const tz = settings.tz || 'ET';
   slot.innerHTML = `
@@ -99,12 +99,82 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings) {
         <option value="1">1 bar/s</option><option value="2" selected>2 bars/s</option><option value="4">4 bars/s</option><option value="8">8 bars/s</option><option value="16">16 bars/s</option>
       </select>
     </div>
-    <div class="small muted" id="rstat" style="margin-top:6px">Loading chart…</div>`;
+    <div class="small muted" id="rstat" style="margin-top:6px">Loading chart…</div>
+    ${opts.sim ? `<div class="sim" id="sim">
+      <div class="row between"><b>Simulator</b><span class="small muted" id="sim-pos">Flat</span></div>
+      <div class="sim-pnl" id="sim-pnl">$0.00</div>
+      <div class="two" style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+        <label class="small muted">Shares<input id="sim-qty" inputmode="numeric" value="${settings.simQty || 100}"></label>
+        <label class="small muted">Stop (optional)<input id="sim-stop" inputmode="decimal" placeholder="price"></label>
+      </div>
+      <div class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap">
+        <button class="sim-short" id="sim-sell">Short / Sell</button>
+        <button class="sim-buy" id="sim-buy">Buy / Cover</button>
+        <button class="secondary" id="sim-flat">Flatten</button>
+        <button class="secondary" id="sim-end">End</button>
+      </div>
+      <div class="small muted" style="margin-top:6px">Orders fill at the close of the current bar. A stop fills when a bar touches it.</div>
+      <div id="sim-sum"></div>
+    </div>` : ''}`;
   const stat = slot.querySelector('#rstat');
   const box = slot.querySelector('#lw');
   let chart, candles, vol, vwapS, bgS, markersApi, lines = [], lvlLines = [], data = [], idx = 0, timer = null, startIdx = 0;
   let levels = { pmh: null, prevClose: null, open930: 0 };
   const opt = (id) => !!slot.querySelector('#' + id)?.checked;
+  // ---- simulator state
+  const sim = { pos: 0, avg: 0, realized: 0, fills: [], stop: null, firstRisk: null, ended: false, revealed: !opts.sim };
+  const simFill = (side, qty, price, why = '') => {
+    const b = data[idx];
+    const sgn = side === 'buy' ? 1 : -1;
+    let q = qty;
+    // closing part
+    if (sim.pos && Math.sign(sim.pos) !== sgn) {
+      const c = Math.min(q, Math.abs(sim.pos));
+      sim.realized += (sim.pos > 0 ? price - sim.avg : sim.avg - price) * c;
+      sim.pos += sgn * c; q -= c;
+      if (!sim.pos) { sim.avg = 0; sim.stop = null; }
+    }
+    if (q > 0) { // opening / adding
+      sim.avg = (sim.avg * Math.abs(sim.pos) + price * q) / (Math.abs(sim.pos) + q);
+      sim.pos += sgn * q;
+      const st = parseFloat(slot.querySelector('#sim-stop')?.value.replace(',', '.'));
+      if (st > 0) { sim.stop = st; if (sim.firstRisk == null) sim.firstRisk = Math.abs(price - st) * Math.abs(sim.pos); }
+    }
+    sim.fills.push({ time: b.time, side, qty, price: +price.toFixed(4), why });
+    simUI();
+  };
+  const simUnreal = () => { const b = data[idx]; return b && sim.pos ? (sim.pos > 0 ? b.close - sim.avg : sim.avg - b.close) * Math.abs(sim.pos) : 0; };
+  const simUI = () => {
+    if (!opts.sim) return;
+    const tot = sim.realized + simUnreal();
+    const el = slot.querySelector('#sim-pnl');
+    el.textContent = (tot < 0 ? '−$' : tot > 0 ? '+$' : '$') + Math.abs(tot).toFixed(2);
+    el.className = 'sim-pnl ' + (tot > 0 ? 'pos' : tot < 0 ? 'neg' : '');
+    slot.querySelector('#sim-pos').textContent = sim.pos ? `${sim.pos > 0 ? 'Long' : 'Short'} ${Math.abs(sim.pos)} @ ${sim.avg.toFixed(2)}${sim.stop ? ` · stop ${sim.stop}` : ''}` : 'Flat';
+  };
+  // run stops on a newly revealed bar
+  const simOnBar = () => {
+    if (!opts.sim || sim.ended || !sim.pos || !sim.stop) return;
+    const b = data[idx];
+    if (sim.pos < 0 && b.high >= sim.stop) simFill('buy', Math.abs(sim.pos), Math.max(sim.stop, b.open), 'stop');
+    else if (sim.pos > 0 && b.low <= sim.stop) simFill('sell', sim.pos, Math.min(sim.stop, b.open), 'stop');
+  };
+  const simEnd = () => {
+    if (sim.ended) return;
+    stop();
+    if (sim.pos) simFill(sim.pos < 0 ? 'buy' : 'sell', Math.abs(sim.pos), data[idx].close, 'end');
+    sim.ended = true; sim.revealed = true;
+    slot.querySelectorAll('#sim button').forEach((b) => (b.disabled = true));
+    const sells = sim.fills.filter((f) => f.side === 'sell'), buys = sim.fills.filter((f) => f.side === 'buy');
+    const avg = (a) => { const q = a.reduce((s, f) => s + f.qty, 0); return q ? a.reduce((s, f) => s + f.qty * f.price, 0) / q : null; };
+    const summary = {
+      pnl: +sim.realized.toFixed(2), r: sim.firstRisk ? +(sim.realized / sim.firstRisk).toFixed(2) : null,
+      fills: sim.fills.map((f) => ({ ...f, time: new Date(f.time * 1000).toISOString().slice(11, 16) })),
+      avgSell: avg(sells), avgBuy: avg(buys), firstTime: sim.fills[0] ? new Date(sim.fills[0].time * 1000).toISOString().slice(11, 16) : null,
+    };
+    drawMarkers();
+    if (opts.onSimEnd) opts.onSimEnd(summary, slot.querySelector('#sim-sum'));
+  };
   const extBar = (b) => { const hm = (b.time % 86400) / 60; return hm < 570 || hm >= 960; }; // before 9:30 or from 16:00
   const bgPoint = (b) => ({ time: b.time, value: 1, color: opt('o-ext') && extBar(b) ? css('--ext-shade') || 'rgba(128,128,128,.12)' : 'rgba(0,0,0,0)' });
   const vwapPoint = (b) => (b.vwap != null ? { time: b.time, value: b.vwap } : { time: b.time });
@@ -138,6 +208,14 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings) {
       color: m.side === 'sell' ? '#dc3c3d' : '#257de0',
       text: `${m.side === 'sell' ? 'S' : 'B'} ${+m.qty.toFixed(2)} @ ${m.price}`,
     })).sort((a, b) => a.time - b.time);
+    if (opts.sim) {
+      for (const f of sim.fills) if (f.time - (f.time % barSec()) <= nowT) marks.push({ time: f.time - (f.time % barSec()), position: f.side === 'sell' ? 'aboveBar' : 'belowBar', shape: 'circle', color: '#9887ef', text: `SIM ${f.side === 'sell' ? 'S' : 'B'} ${f.qty}${f.why === 'stop' ? ' stop' : ''}` });
+      if (sim.revealed) for (const rt of opts.realTrades || []) for (const f of rt.fills.length ? rt.fills : []) {
+        const ct = wallToChartTime(f.time, tz); const bt = ct - (ct % barSec());
+        if (bt <= nowT) marks.push({ time: bt, position: f.side === 'sell' ? 'aboveBar' : 'belowBar', shape: f.side === 'sell' ? 'arrowDown' : 'arrowUp', color: f.side === 'sell' ? '#dc3c3d' : '#257de0', text: `REAL ${f.side === 'sell' ? 'S' : 'B'} ${+f.qty.toFixed(2)}` });
+      }
+      marks.sort((a, b) => a.time - b.time);
+    }
     markersApi.setMarkers(marks);
     lines.forEach((l) => candles.removePriceLine(l));
     lines = [];
@@ -181,6 +259,7 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings) {
     drawMarkers();
     status();
     slot.querySelector('#pp').textContent = timer ? 'Pause' : 'Play';
+    simUI();
   };
 
   const stop = () => { clearInterval(timer); timer = null; slot.querySelector('#pp').textContent = 'Play'; };
@@ -189,8 +268,9 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings) {
     const spd = +slot.querySelector('#spd').value;
     clearInterval(timer);
     timer = setInterval(() => {
-      if (idx >= data.length - 1) { stop(); return; }
+      if (idx >= data.length - 1) { stop(); if (opts.sim) simEnd(); return; }
       idx++;
+      simOnBar();
       render(false);
     }, 1000 / spd);
     slot.querySelector('#pp').textContent = 'Pause';
@@ -260,7 +340,7 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings) {
     load();
   };
   slot.querySelector('#pp').onclick = () => (timer ? stop() : play());
-  slot.querySelector('#sf').onclick = () => { stop(); if (idx < data.length - 1) { idx++; render(false); } };
+  slot.querySelector('#sf').onclick = () => { stop(); if (idx < data.length - 1) { idx++; simOnBar(); render(false); } };
   slot.querySelector('#sb').onclick = () => { stop(); if (idx > 0) { idx--; render(true); } };
   slot.querySelector('#rs').onclick = () => { stop(); idx = startIdx; render(true); };
   slot.querySelector('#all').onclick = () => {
@@ -270,6 +350,18 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings) {
     chart.timeScale().setVisibleLogicalRange({ from, to: data.length + 4 });
   };
   slot.querySelector('#spd').onchange = () => { if (timer) play(); };
+  if (opts.sim) {
+    // No going back in time during a simulation.
+    ['sb', 'rs', 'all'].forEach((id) => (slot.querySelector('#' + id).style.display = 'none'));
+    slot.querySelector('#spd').insertAdjacentHTML('afterbegin', '<option value="0.2">Slow · 1 bar / 5 s</option>');
+    const qty = () => Math.max(1, parseInt(slot.querySelector('#sim-qty').value, 10) || 100);
+    slot.querySelector('#sim-qty').onchange = () => { settings.simQty = qty(); saveSettings(); };
+    slot.querySelector('#sim-sell').onclick = () => { if (data[idx]) simFill('sell', qty(), data[idx].close); drawMarkers(); };
+    slot.querySelector('#sim-buy').onclick = () => { if (data[idx]) simFill('buy', qty(), data[idx].close); drawMarkers(); };
+    slot.querySelector('#sim-flat').onclick = () => { if (sim.pos) simFill(sim.pos < 0 ? 'buy' : 'sell', Math.abs(sim.pos), data[idx].close); drawMarkers(); };
+    slot.querySelector('#sim-stop').onchange = (e) => { const v = parseFloat(e.target.value.replace(',', '.')); if (sim.pos) sim.stop = v > 0 ? v : null; simUI(); };
+    slot.querySelector('#sim-end').onclick = simEnd;
+  }
   slot.querySelector('#from').onchange = () => { stop(); load(); };
   for (const [id, key] of [['o-vwap', 'chVwap'], ['o-ext', 'chExt'], ['o-lvl', 'chLvl']]) {
     slot.querySelector('#' + id).onchange = (e) => { settings[key] = e.target.checked; saveSettings(); if (chart && data.length) render(true); };

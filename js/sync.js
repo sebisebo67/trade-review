@@ -14,7 +14,7 @@ import * as S from './store.js';
 let fb = null;       // the Firebase module, loaded on demand
 let auth, db, user = null;
 let unsub = [];
-let cloud = { fills: {}, tags: {}, manual: {}, library: {}, settings: null, loaded: new Set() };
+let cloud = { fills: {}, tags: {}, manual: {}, library: {}, sims: {}, settings: null, loaded: new Set() };
 let onRemote = () => {};
 let onStatus = () => {};
 let status = 'off';
@@ -59,7 +59,7 @@ export async function init({ remote, statusCb }) {
   fb.onAuthStateChanged(auth, (u) => {
     user = u;
     unsub.forEach((f) => f()); unsub = [];
-    cloud = { fills: {}, tags: {}, manual: {}, library: {}, settings: null, loaded: new Set() };
+    cloud = { fills: {}, tags: {}, manual: {}, library: {}, sims: {}, settings: null, loaded: new Set() };
     if (u) listen(); else setStatus('signedout');
   });
 }
@@ -74,7 +74,7 @@ export const resetPassword = (email) => fb.sendPasswordResetEmail(auth, email);
 function listen() {
   setStatus('syncing');
   const base = `users/${user.uid}`;
-  const parts = ['fills', 'tags', 'manual', 'library', 'settings'];
+  const parts = ['fills', 'tags', 'manual', 'library', 'sims', 'settings'];
   const ready = () => parts.every((p) => cloud.loaded.has(p));
   const changed = () => { if (ready()) { onRemote(snapshotState()); setStatus('on'); } };
   const err = (e) => setStatus('error', e.code === 'permission-denied' ? 'Firestore refused access. Check the security rules (see the setup steps).' : e.message);
@@ -83,7 +83,7 @@ function listen() {
     snap.forEach((d) => Object.assign(all, d.data().f || {}));
     cloud.fills = all; cloud.loaded.add('fills'); changed();
   }, err));
-  for (const [name, field] of [['tags', 't'], ['manual', 'm'], ['library', 'l']]) {
+  for (const [name, field] of [['tags', 't'], ['manual', 'm'], ['library', 'l'], ['sims', 's']]) {
     unsub.push(fb.onSnapshot(fb.doc(db, `${base}/meta/${name}`), (d) => {
       cloud[name] = (d.exists() && d.data()[field]) || {}; cloud.loaded.add(name); changed();
     }, err));
@@ -101,6 +101,7 @@ function snapshotState() {
     tags,
     manual: Object.values(cloud.manual),
     library: Object.values(cloud.library),
+    sims: Object.values(cloud.sims),
     settings: cloud.settings,
     empty: !Object.keys(cloud.fills).length && !Object.keys(cloud.tags).length && !Object.keys(cloud.manual).length && !Object.keys(cloud.library).length && !cloud.settings,
   };
@@ -112,7 +113,7 @@ const clean = (o) => JSON.parse(JSON.stringify(o)); // drop undefined
 
 // Write whatever differs between the local state and the cloud copy.
 export async function push(state, { removeMissing = true } = {}) {
-  if (!user || !db || !['fills', 'tags', 'manual', 'library', 'settings'].every((p) => cloud.loaded.has(p))) return;
+  if (!user || !db || !['fills', 'tags', 'manual', 'library', 'sims', 'settings'].every((p) => cloud.loaded.has(p))) return;
   const base = `users/${user.uid}`;
   const batch = fb.writeBatch(db);
   let n = 0;
@@ -151,6 +152,12 @@ export async function push(state, { removeMissing = true } = {}) {
   for (const e of state.library || []) { localLib.add(e.id); if (!same(cloud.library[e.id], e)) libUpd[e.id] = clean(e); }
   if (removeMissing) for (const id of Object.keys(cloud.library)) if (!localLib.has(id)) libUpd[id] = fb.deleteField();
   if (Object.keys(libUpd).length) { batch.set(fb.doc(db, `${base}/meta/library`), { l: libUpd }, { merge: true }); n++; }
+  // simulator sessions
+  const simUpd = {};
+  const localSims = new Set();
+  for (const e of state.sims || []) { localSims.add(e.id); if (!same(cloud.sims[e.id], e)) simUpd[e.id] = clean(e); }
+  if (removeMissing) for (const id of Object.keys(cloud.sims)) if (!localSims.has(id)) simUpd[id] = fb.deleteField();
+  if (Object.keys(simUpd).length) { batch.set(fb.doc(db, `${base}/meta/sims`), { s: simUpd }, { merge: true }); n++; }
   // settings (whole doc)
   const s = clean({ patterns: state.settings.patterns, mappings: state.settings.mappings || {}, tz: state.settings.tz || 'ET', chartTf: state.settings.chartTf || '5', fees: state.settings.fees || null, playbook: state.settings.playbook || null, mistakes: state.settings.mistakes || null, train: state.settings.train || null });
   if (!same(cloud.settings && { patterns: cloud.settings.patterns, mappings: cloud.settings.mappings || {}, tz: cloud.settings.tz || 'ET', chartTf: cloud.settings.chartTf || '5', fees: cloud.settings.fees || null, playbook: cloud.settings.playbook || null, mistakes: cloud.settings.mistakes || null, train: cloud.settings.train || null }, s)) { batch.set(fb.doc(db, `${base}/meta/settings`), s); n++; }
