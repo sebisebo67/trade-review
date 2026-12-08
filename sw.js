@@ -1,5 +1,5 @@
 // Offline cache for the app shell. Bump VERSION on every release.
-const VERSION = 'tr-v7';
+const VERSION = 'tr-v8';
 const ASSETS = [
   './', './index.html', './styles.css', './manifest.webmanifest',
   './js/app.js', './js/core.js', './js/store.js', './js/charts.js', './js/replay.js', './js/sync.js', './js/firebase-config.js', './vendor/firebase.mjs',
@@ -14,11 +14,16 @@ self.addEventListener('activate', (e) => {
 });
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
-  if (e.request.method !== 'GET' || url.origin !== location.origin) return; // market data etc. go straight to the network
-  // Cache first, then refresh in the background so the next launch gets updates.
+  if (e.request.method !== 'GET' || url.origin !== location.origin) return; // market data, Firebase etc. go straight to the network
+  // Network first (so updates show up at once), cache as the offline fallback.
   e.respondWith(caches.open(VERSION).then(async (c) => {
-    const hit = await c.match(e.request, { ignoreSearch: true });
-    const net = fetch(e.request).then((r) => { if (r.ok) c.put(e.request, r.clone()); return r; }).catch(() => null);
-    return hit || (await net) || (e.request.mode === 'navigate' ? c.match('./index.html') : Response.error());
+    try {
+      const r = await fetch(e.request, { cache: 'no-cache' });
+      if (r.ok) c.put(e.request, r.clone());
+      return r;
+    } catch {
+      const hit = await c.match(e.request, { ignoreSearch: true });
+      return hit || (e.request.mode === 'navigate' ? c.match('./index.html') : Response.error());
+    }
   }));
 });
