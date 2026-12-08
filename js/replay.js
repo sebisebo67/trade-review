@@ -160,7 +160,7 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings) {
     const b = data[idx];
     if (!b) return;
     const d = new Date(b.time * 1000).toISOString();
-    stat.textContent = `${d.slice(0, 10)} · ${chartTimeLabel(b.time)} New York time · bar ${idx + 1}/${data.length}`;
+    stat.textContent = trade.hideInfo ? `${chartTimeLabel(b.time)} New York time · bar ${idx + 1}/${data.length}` : `${d.slice(0, 10)} · ${chartTimeLabel(b.time)} New York time · bar ${idx + 1}/${data.length}`;
   };
 
   const render = (full) => {
@@ -236,7 +236,8 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings) {
         layout: { background: { color: c.bg }, textColor: c.text, attributionLogo: true },
         grid: { vertLines: { color: c.grid }, horzLines: { color: c.grid } },
         crosshair: { mode: CrosshairMode.Normal },
-        timeScale: { timeVisible: true, secondsVisible: false, rightOffset: 8 },
+        timeScale: { timeVisible: true, secondsVisible: false, rightOffset: 8, ...(trade.hideInfo ? { tickMarkFormatter: (t) => new Date(t * 1000).toISOString().slice(11, 16) } : {}) },
+        localization: trade.hideInfo ? { timeFormatter: (t) => new Date(t * 1000).toISOString().slice(11, 16) } : undefined,
         rightPriceScale: { scaleMargins: { top: 0.08, bottom: 0.25 } },
       });
       bgS = chart.addSeries(HistogramSeries, { priceScaleId: 'bg', lastValueVisible: false, priceLineVisible: false, base: 0 });

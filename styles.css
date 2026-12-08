@@ -118,3 +118,27 @@ th { color: var(--ink-2); font-weight: 600; }
 .ac-empty { padding: 11px 12px; color: var(--ink-2); font-size: 13px; }
 :root { --ext-shade: rgba(120,120,120,.10); }
 @media (prefers-color-scheme: dark) { :root { --ext-shade: rgba(160,160,160,.08); } }
+
+/* chips, checklist */
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { background: var(--surface-2); color: var(--ink); font-weight: 500; min-height: 34px; padding: 6px 12px; border-radius: 999px; border: 1px solid transparent; }
+.chip.on { background: color-mix(in srgb, var(--accent) 22%, var(--surface)); border-color: var(--accent); font-weight: 650; }
+.chip.on.bad { background: color-mix(in srgb, var(--neg-fill) 20%, var(--surface)); border-color: var(--neg); }
+.chips.big .chip { min-height: 44px; padding: 10px 14px; }
+.check { display: flex !important; grid-template-columns: none; align-items: center; gap: 10px; color: var(--ink) !important; font-size: 14px !important; padding: 6px 0; }
+.check input { width: 22px !important; min-height: 22px !important; height: 22px; accent-color: var(--accent); flex: none; }
+.tile-link { text-decoration: none; color: inherit; display: block; }
+/* insights bars */
+.ins-h { margin: 14px 0 6px; font-size: 13px; color: var(--ink-2); font-weight: 600; }
+.bar-row { display: grid; grid-template-columns: 96px 1fr 58px 64px; gap: 8px; align-items: center; font-size: 12px; padding: 3px 0; }
+.bar-k { color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bar-track { height: 10px; background: var(--surface-2); border-radius: 4px; overflow: hidden; }
+.bar { height: 100%; border-radius: 4px; }
+.bar.p { background: var(--pos-fill); } .bar.n { background: var(--neg-fill); }
+.bar-v { text-align: right; font-weight: 650; font-variant-numeric: tabular-nums; }
+.bar-m { color: var(--ink-2); text-align: right; font-variant-numeric: tabular-nums; }
+/* floating add + sheet */
+.fab { position: fixed; right: 18px; bottom: calc(72px + var(--safe-b)); z-index: 15; width: 56px; height: 56px; border-radius: 50%; font-size: 30px; line-height: 1; padding: 0; box-shadow: 0 8px 24px rgba(0,0,0,.35); }
+.sheet { position: fixed; inset: 0; z-index: 40; }
+.sheet-bg { position: absolute; inset: 0; background: rgba(0,0,0,.45); }
+.sheet-card { position: absolute; left: 0; right: 0; bottom: 0; background: var(--surface); border-radius: 18px 18px 0 0; padding: 10px 14px calc(14px + var(--safe-b)); max-width: 640px; margin: 0 auto; }
