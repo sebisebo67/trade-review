@@ -476,3 +476,7 @@ input.search { padding-left: 38px; background: var(--surface-2) url("data:image/
 .form .two > label { min-width: 0; }
 .form .two input, .form .two select { min-width: 0; width: 100%; }
 input[type="datetime-local"], input[type="date"] { -webkit-appearance: none; appearance: none; font-size: 14px; }
+/* No page zoom: iOS zooms into any field under 16px, and double-tap zooms the page. Charts keep their own pinch. */
+html, body { touch-action: pan-x pan-y; -webkit-text-size-adjust: 100%; }
+#lw, .chart-wrap { touch-action: none; }
+@media (pointer: coarse) { input, select, textarea, input[type="datetime-local"], input[type="date"], .pill-sel, .filters select, .ind-panel select, .ind-panel input { font-size: 16px !important; } }

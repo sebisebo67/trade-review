@@ -161,6 +161,9 @@ const patternLabel = (p) => (p === C.IMPULSE ? 'Off-plan / impulse' : p ? p.repl
 // ---------- Router ----------
 
 const view = document.getElementById('view');
+// Block pinch-zoom of the page (iOS Safari ignores user-scalable=no); the charts handle their own pinch.
+for (const ev of ['gesturestart', 'gesturechange']) document.addEventListener(ev, (e) => e.preventDefault(), { passive: false });
+
 const titleEl = document.getElementById('title');
 const filtersEl = document.getElementById('filters');
 
