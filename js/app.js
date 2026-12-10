@@ -654,7 +654,8 @@ function more() {
     <div class="card">
       <h2>Data</h2>
       <p class="small muted">${Sync.getUser() ? 'Cloud sync is on, so this also deletes the data on your other devices. ' : ''}${state.fills.length} imported fills · ${state.manual.length} manual trades · ${trades.length} trades in total · ${state.library.length} library charts.</p>
-      <button class="danger" id="wipe">Delete all data on this device</button>
+      <div class="row" style="flex-wrap:wrap;gap:8px"><button class="danger" id="wipetr">Delete my trades only</button><button class="danger" id="wipe">Delete all data</button></div>
+      <p class="small muted" style="margin-top:8px">“Delete my trades only” keeps your playbook, library charts, fees and settings, so you can re-import a fresh CSV.</p>
     </div>
     <p class="small muted" style="text-align:center">Trade Review · version 17 · works offline<br>Charts by <a href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView Lightweight Charts™</a></p>
   `);
@@ -715,6 +716,12 @@ function more() {
     await save();
     document.getElementById('mistmsg').textContent = 'Saved';
   });
+  document.getElementById('wipetr').onclick = async () => {
+    if (!confirm(`Delete your ${trades.length} trades (imported and manual) with their tags and notes? Your playbook, library and settings stay.${Sync.getUser() ? ' Cloud sync is on: your other devices lose them too.' : ''}`)) return;
+    state.fills = []; state.manual = []; state.tags = {};
+    await save();
+    location.hash = '#import';
+  };
   document.getElementById('wipe').onclick = async () => {
     if (!confirm('Delete every trade, tag and setting on this device? Save a backup first if unsure.')) return;
     state.fills = []; state.manual = []; state.tags = {}; state.library = [];
