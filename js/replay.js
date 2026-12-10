@@ -470,6 +470,18 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
       new ResizeObserver(() => drawRR()).observe(box);
       chart.timeScale().subscribeVisibleLogicalRangeChange(onUserRange);
       box.__range = () => chart.timeScale().getVisibleLogicalRange();
+      // The price axis: a vertical drag there rescales prices (like TradingView) instead of scrolling the page.
+      const onAxis = (x) => x > box.getBoundingClientRect().right - (chart.priceScale('right').width() || 56) - 4;
+      let axisTouch = false;
+      box.addEventListener('touchstart', (e) => {
+        axisTouch = e.touches.length === 1 && onAxis(e.touches[0].clientX);
+        chart.applyOptions({ handleScroll: { vertTouchDrag: axisTouch } });
+      }, { capture: true, passive: true });
+      const axisEnd = () => { if (axisTouch) { axisTouch = false; chart.applyOptions({ handleScroll: { vertTouchDrag: false } }); requestAnimationFrame(drawRR); } };
+      box.addEventListener('touchend', axisEnd, { capture: true, passive: true });
+      box.addEventListener('touchcancel', axisEnd, { capture: true, passive: true });
+      box.addEventListener('touchmove', (e) => { if (axisTouch) { if (e.cancelable) e.preventDefault(); requestAnimationFrame(drawRR); } }, { capture: true, passive: false });
+      box.addEventListener('pointermove', (e) => { if (e.buttons && onAxis(e.clientX)) requestAnimationFrame(drawRR); });
     }
     render(true);
     box.classList.remove('skel');
