@@ -1,5 +1,6 @@
 // In-app chart of the trade day with bar-by-bar replay.
 // Data: Alpaca Market Data API (free account), cached on the device for offline use.
+import * as I from './indicators.js';
 import { createChart, CandlestickSeries, HistogramSeries, LineSeries, createSeriesMarkers, LineStyle, CrosshairMode } from '../vendor/lightweight-charts.mjs';
 import * as S from './store.js';
 
@@ -97,16 +98,9 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
       ${trade.noFills ? '<span></span>' : '<label class="small muted row" style="gap:6px"><input type="checkbox" id="blind" style="min-height:auto;width:auto"> Hide my trades</label>'}
     </div>
     <div class="ind-bar" id="inds" role="group" aria-label="Indicators and tools"></div>
-    <div class="ind-panel" id="ind-panel" hidden>
-      <div class="row" style="gap:6px;flex-wrap:wrap">
-        <select id="ma-t" aria-label="Average type"><option value="ema">EMA</option><option value="sma">SMA</option></select>
-        <input id="ma-p" inputmode="numeric" value="50" aria-label="Period" style="width:76px">
-        <button class="secondary" id="ma-add">Add</button>
-      </div>
-      <div class="ind-list" id="ma-list"></div>
-    </div>
+    <div class="ind-panel" id="ind-panel" hidden></div>
     <div class="spacer"></div>
-    <div class="chart-wrap"><div id="lw" style="height:380px;border-radius:14px;overflow:hidden"></div><div id="rr-layer" class="rr-layer"></div></div>
+    <div class="chart-wrap"><div id="lw" style="height:calc(380px + var(--osc, 0px));border-radius:14px;overflow:hidden"></div><div id="rr-layer" class="rr-layer"></div></div>
     <div class="rr-panel" id="rr-panel" hidden></div>
     <div class="ctl-bar">
       <div class="ctl-pill">
@@ -178,31 +172,49 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
   };
   const OPT_KEY = { 'o-vwap': 'chVwap', 'o-ext': 'chExt', 'o-lvl': 'chLvl' };
   const opt = (id) => settings[OPT_KEY[id]] !== false;
-  // Moving averages the trader picked (kept in settings, so they follow every chart).
-  if (!Array.isArray(settings.chMAs)) settings.chMAs = [{ t: 'ema', p: 9, on: true }, { t: 'ema', p: 20, on: false }, { t: 'sma', p: 200, on: false }];
-  const MA_COLORS = ['#B39DFF', '#5ED3C9', '#F28DC7', '#C9CDD6', '#9BE27A', '#7FA8FF'];
-  const maKey = (m) => m.t + m.p;
-  const maColor = (i) => MA_COLORS[i % MA_COLORS.length];
-  let maSeries = [];
-  const computeMAs = () => {
-    for (const m of settings.chMAs) {
-      const k = maKey(m), a = 2 / (m.p + 1);
-      let sum = 0, ema = null;
-      data.forEach((b, i) => {
-        b.ma = b.ma || {};
-        if (m.t === 'sma') { sum += b.close; if (i >= m.p) sum -= data[i - m.p].close; b.ma[k] = i >= m.p - 1 ? sum / m.p : null; }
-        else { ema = ema == null ? b.close : b.close * a + ema * (1 - a); b.ma[k] = i >= m.p - 1 ? ema : null; }
-      });
+  // Indicators the trader picked (kept in settings, so they follow every chart).
+  const inds = () => I.migrate(settings);
+  inds();
+  let indVals = new Map(), indSeries = [], oscPanes = 0;
+  const computeInds = () => { indVals = new Map(inds().map((ind) => [ind.id, I.compute(ind, data)])); };
+  const indPoint = (o, vals, i) => {
+    const v = vals?.[o.key]?.[i], t = data[i].time;
+    if (v == null) return { time: t };
+    return o.kind === 'hist' ? { time: t, value: v, color: v >= 0 ? alpha(css('--pos-fill'), .5) : alpha(css('--neg-fill'), .5) } : { time: t, value: v };
+  };
+  const buildIndSeries = () => {
+    if (!chart) return;
+    indSeries.forEach((x) => chart.removeSeries(x.s));
+    indSeries = [];
+    let pane = 0;
+    for (const ind of inds()) {
+      if (!ind.on) continue;
+      const osc = I.TYPES[ind.type].pane === 'osc';
+      const at = osc ? ++pane : 0;
+      for (const o of I.outputs(ind, alpha)) {
+        const common = { lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false };
+        const se = o.kind === 'hist'
+          ? chart.addSeries(HistogramSeries, { ...common }, at)
+          : chart.addSeries(LineSeries, { ...common, color: o.color, lineWidth: o.width, lineStyle: o.dashed ? LineStyle.Dashed : LineStyle.Solid }, at);
+        for (const lv of o.levels || []) se.createPriceLine({ price: lv, color: css('--axis') || '#888', lineWidth: 1, lineStyle: LineStyle.Dotted, axisLabelVisible: false });
+        indSeries.push({ ind, o, s: se });
+      }
+    }
+    const panes = chart.panes();
+    for (let k = panes.length - 1; k > pane; k--) chart.removePane(k);
+    chart.panes().forEach((pn, k) => { if (k > 0) pn.setHeight(92); });
+    oscPanes = pane;
+    box.parentElement.style.setProperty('--osc', pane * 96 + 'px');
+  };
+  const paintIndData = (full) => {
+    for (const x of indSeries) {
+      const vals = indVals.get(x.ind.id);
+      if (full) x.s.setData(data.slice(0, idx + 1).map((_, i) => indPoint(x.o, vals, i)));
+      else if (sub >= last()) x.s.update(indPoint(x.o, vals, idx));
     }
   };
-  const maPoint = (b, m) => (b.ma && b.ma[maKey(m)] != null ? { time: b.time, value: b.ma[maKey(m)] } : { time: b.time });
-  const buildMASeries = () => {
-    if (!chart) return;
-    maSeries.forEach((x) => chart.removeSeries(x.s));
-    maSeries = settings.chMAs.map((m, i) => ({ m, s: chart.addSeries(LineSeries, { color: maColor(i), lineWidth: 1.5, lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false }) }));
-  };
-  // R/R tool: tap the entry price, then the stop; the target follows the chosen ratio. Works long and short.
-  const rr = { on: false, entry: null, stop: null, t0: null, ratio: settings.rrRatio || 2 };
+  // Long / short position tool: entry, stop and target lines you drag with a finger, like TradingView.
+  const rr = { on: false, side: null, entry: null, stop: null, target: null, t0: null };
   // ---- simulator state
   const sim = { pos: 0, avg: 0, realized: 0, fills: [], stop: null, firstRisk: null, ended: false, revealed: !opts.sim };
   const simFill = (side, qty, price = curPrice(), why = '') => {
@@ -339,15 +351,13 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
     if (full) {
       candles.setData(data.slice(0, idx).concat(data[idx] ? [shown(data[idx], idx)] : []));
       bgS.setData(data.slice(0, idx + 1).map(bgPoint));
-      vwapS.setData(opt('o-vwap') ? data.slice(0, idx + 1).map(vwapPoint) : []);
-      maSeries.forEach(({ m, s: se }) => se.setData(m.on ? data.slice(0, idx + 1).map((b) => maPoint(b, m)) : []));
+      paintIndData(true);
       vol.setData(data.slice(0, idx + 1).map((b) => ({ time: b.time, value: b.v, color: volColor(b) })));
     } else {
       const b = shown(data[idx], idx);
       candles.update(b);
       bgS.update(bgPoint(b));
-      if (opt('o-vwap') && sub >= last()) vwapS.update(vwapPoint(b));
-      if (sub >= last()) maSeries.forEach(({ m, s: se }) => m.on && se.update(maPoint(data[idx], m)));
+      paintIndData(false);
       vol.update({ time: b.time, value: b.v, color: volColor(b) });
     }
     followView();
@@ -408,7 +418,7 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
       pv += ((b.high + b.low + b.close) / 3) * b.v; vv += b.v;
       b.vwap = vv ? pv / vv : null;
     }
-    computeMAs();
+    computeInds();
     {
       const ds = wallToChartTime(trade.date + 'T00:00:00', 'ET');
       levels.open930 = ds + 9.5 * 3600;
@@ -454,11 +464,9 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
       candles = chart.addSeries(CandlestickSeries, { upColor: c.up, downColor: c.down, borderVisible: false, wickUpColor: c.up, wickDownColor: c.down });
       vol = chart.addSeries(HistogramSeries, { priceScaleId: 'vol', priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false });
       chart.priceScale('vol').applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
-      vwapS = chart.addSeries(LineSeries, { color: '#FFB547', lineWidth: 1.5, lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false, title: 'VWAP' });
       markersApi = createSeriesMarkers(candles, []);
-      buildMASeries();
+      buildIndSeries();
       chart.timeScale().subscribeVisibleLogicalRangeChange(() => requestAnimationFrame(drawRR));
-      chart.subscribeClick(onChartTap); chart.subscribeDblClick(onChartTap);
       new ResizeObserver(() => drawRR()).observe(box);
       chart.timeScale().subscribeVisibleLogicalRangeChange(onUserRange);
       box.__range = () => chart.timeScale().getVisibleLogicalRange();
@@ -507,87 +515,146 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
     slot.querySelector('#sim-end').onclick = simEnd;
   }
   slot.querySelector('#from').onchange = () => { stop(); load(); };
+  const SW = (c) => `<i style="background:${c}"></i>`;
   const paintInds = () => {
-    const chip = (id, label, on, color, extra = '') => `<button class="ind${on ? ' on' : ''}" data-i="${id}" aria-pressed="${on}"${extra}>${color ? `<i style="background:${color}"></i>` : ''}${label}</button>`;
+    const chip = (id, label, on, color = '') => `<button class="ind${on ? ' on' : ''}" data-i="${id}" aria-pressed="${on}">${color ? SW(color) : ''}${label}</button>`;
     slot.querySelector('#inds').innerHTML =
-      chip('rr', 'R/R', rr.on, '', rr.on ? ' style="box-shadow:inset 0 0 0 1px var(--accent);color:var(--accent-text)"' : '') + '<span class="ind-sep"></span>' +
-      chip('o-vwap', 'VWAP', opt('o-vwap'), '#FFB547') +
-      settings.chMAs.map((m, i) => chip('ma' + i, `${m.t.toUpperCase()} ${m.p}`, m.on, maColor(i))).join('') +
+      `<button class="ind${rr.on ? ' on rr-on' : ''}" data-i="rr" aria-pressed="${rr.on}">${RR_ICON}Long / Short</button><span class="ind-sep"></span>` +
+      inds().map((ind) => chip('x' + ind.id, I.label(ind), ind.on, ind.color)).join('') +
       chip('o-lvl', 'Levels', opt('o-lvl'), '#B39DFF') +
-      chip('o-ext', 'Ext. hours', opt('o-ext'), '') + '<span class="ind-sep"></span>' +
-      `<button class="ind add" data-i="add" aria-expanded="${!slot.querySelector('#ind-panel').hidden}">+ Indicator</button>`;
-    slot.querySelector('#ma-list').innerHTML = settings.chMAs.map((m, i) => `<span class="ind on"><i style="background:${maColor(i)}"></i>${m.t.toUpperCase()} ${m.p}<button class="x" data-rm="${i}" aria-label="Remove ${m.t.toUpperCase()} ${m.p}">×</button></span>`).join('');
+      chip('o-ext', 'Ext. hours', opt('o-ext')) + '<span class="ind-sep"></span>' +
+      `<button class="ind add" data-i="edit" aria-expanded="${!slot.querySelector('#ind-panel').hidden}">${GEAR}Indicators</button>`;
+    paintPanel();
   };
-  const redraw = () => { if (chart && data.length) { computeMAs(); render(true); } };
+  const GEAR = '<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>';
+  const RR_ICON = '<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="4" y="4" width="16" height="7" rx="1.5"/><rect x="4" y="13" width="16" height="7" rx="1.5"/></svg>';
+  let colorOpen = null;
+  function paintPanel() {
+    const panel = slot.querySelector('#ind-panel');
+    if (panel.hidden) return;
+    const field = (ind, [k, lab, min, max]) => `<label class="ip-f"><span>${lab}</span><input data-id="${ind.id}" data-k="${k}" inputmode="decimal" value="${ind[k]}" data-min="${min}" data-max="${max}"></label>`;
+    panel.innerHTML = `<div class="ip-head"><b>Indicators</b><button class="link-btn" data-act="close">Done</button></div>
+      ${inds().map((ind) => `<div class="ip-row${ind.on ? '' : ' off'}">
+        <button class="ip-sw" data-act="color" data-id="${ind.id}" style="background:${ind.color}" aria-label="Colour of ${I.label(ind)}"></button>
+        <div class="ip-name">${I.TYPES[ind.type].name}</div>
+        <div class="ip-fields">${I.TYPES[ind.type].params.map((pr) => field(ind, pr)).join('')}</div>
+        <button class="ip-tog${ind.on ? ' on' : ''}" data-act="toggle" data-id="${ind.id}" role="switch" aria-checked="${ind.on}" aria-label="Show ${I.label(ind)}"><span></span></button>
+        <button class="ip-x" data-act="remove" data-id="${ind.id}" aria-label="Remove ${I.label(ind)}">×</button>
+      </div>${colorOpen === ind.id ? `<div class="ip-colors">${I.PALETTE.map((c) => `<button data-act="pick" data-id="${ind.id}" data-c="${c}" style="background:${c}" class="${c === ind.color ? 'on' : ''}" aria-label="Colour ${c}"></button>`).join('')}</div>` : ''}`).join('')}
+      <div class="ip-add"><span class="small muted">Add</span>${Object.keys(I.TYPES).map((t) => `<button class="ind" data-act="add" data-t="${t}">+ ${I.TYPES[t].name}</button>`).join('')}</div>`;
+  }
+  const rebuild = () => { if (chart && data.length) { computeInds(); buildIndSeries(); render(true); } };
+  const findInd = (id) => inds().find((x) => x.id === id);
+  slot.querySelector('#ind-panel').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-act]'); if (!b) return;
+    const act = b.dataset.act, ind = findInd(b.dataset.id);
+    if (act === 'close') { slot.querySelector('#ind-panel').hidden = true; paintInds(); return; }
+    if (act === 'color') { colorOpen = colorOpen === ind.id ? null : ind.id; paintPanel(); return; }
+    if (act === 'pick') { ind.color = b.dataset.c; colorOpen = null; }
+    if (act === 'toggle') ind.on = !ind.on;
+    if (act === 'remove') settings.chInds = inds().filter((x) => x !== ind);
+    if (act === 'add') { const used = new Set(inds().map((x) => x.color)); inds().push(I.make(b.dataset.t, I.PALETTE.find((c) => !used.has(c)) || I.PALETTE[inds().length % I.PALETTE.length])); }
+    saveSettings(); rebuild(); paintInds();
+  });
+  slot.querySelector('#ind-panel').addEventListener('change', (e) => {
+    const inp = e.target.closest('input[data-k]'); if (!inp) return;
+    const ind = findInd(inp.dataset.id), v = parseFloat(inp.value.replace(',', '.'));
+    if (!(v >= +inp.dataset.min)) { inp.value = ind[inp.dataset.k]; return; }
+    ind[inp.dataset.k] = inp.dataset.k === 'k' ? Math.min(+inp.dataset.max, v) : Math.min(+inp.dataset.max, Math.round(v));
+    saveSettings(); rebuild(); paintInds();
+  });
   slot.querySelector('#inds').onclick = (e) => {
     const b = e.target.closest('button'); if (!b) return;
     const id = b.dataset.i;
-    if (id === 'add') { const p = slot.querySelector('#ind-panel'); p.hidden = !p.hidden; }
-    else if (id === 'rr') { rr.on = !rr.on; if (!rr.on) { rr.entry = rr.stop = null; } drawRR(); }
-    else if (id.startsWith('ma')) { const m = settings.chMAs[+id.slice(2)]; m.on = !m.on; saveSettings(); redraw(); }
-    else { settings[OPT_KEY[id]] = !opt(id); saveSettings(); redraw(); }
+    if (id === 'edit') { const p = slot.querySelector('#ind-panel'); p.hidden = !p.hidden; colorOpen = null; }
+    else if (id === 'rr') { rr.on = !rr.on; if (!rr.on) rr.side = null; drawRR(); }
+    else if (id.startsWith('x')) { const ind = findInd(id.slice(1)); ind.on = !ind.on; saveSettings(); rebuild(); }
+    else { settings[OPT_KEY[id]] = !opt(id); saveSettings(); if (chart && data.length) render(true); }
     paintInds();
   };
-  slot.querySelector('#ma-add').onclick = () => {
-    const t = slot.querySelector('#ma-t').value, p = Math.min(500, Math.max(2, parseInt(slot.querySelector('#ma-p').value, 10) || 0));
-    if (!settings.chMAs.some((m) => m.t === t && m.p === p)) settings.chMAs.push({ t, p, on: true });
-    else settings.chMAs.find((m) => m.t === t && m.p === p).on = true;
-    saveSettings(); buildMASeries(); redraw(); paintInds();
-  };
-  slot.querySelector('#ma-list').onclick = (e) => {
-    const b = e.target.closest('[data-rm]'); if (!b) return;
-    settings.chMAs.splice(+b.dataset.rm, 1); saveSettings(); buildMASeries(); redraw(); paintInds();
-  };
-  // ---- R/R tool drawing (an overlay on top of the chart, kept in step with zoom and scroll)
-  function onChartTap(param) {
-    if (!rr.on || !param.point || !candles) return;
-    const price = candles.coordinateToPrice(param.point.y);
-    const logical = chart.timeScale().coordinateToLogical(param.point.x);
-    if (price == null || logical == null) return;
-    if (rr.entry == null || rr.stop != null) { rr.entry = price; rr.stop = null; rr.t0 = logical; }
-    else if (Math.abs(price - rr.entry) > 1e-6) rr.stop = price;
+  // ---- Long / short position tool
+  const fmtP = (v) => v.toFixed(v < 1 ? 4 : 2);
+  const place = (side) => {
+    const px = curPrice() || data[idx]?.close; if (!px) return;
+    const lo = Math.min(...data.slice(Math.max(0, idx - 12), idx + 1).map((b) => b.low)), hi = Math.max(...data.slice(Math.max(0, idx - 12), idx + 1).map((b) => b.high));
+    const ye = candles?.priceToCoordinate(px), p44 = ye != null ? candles.coordinateToPrice(ye + 44) : null;
+    const minPx = p44 != null ? Math.abs(px - p44) : 0; // at least ~44 px on screen, so the handles never overlap
+    const risk = Math.max(px * 0.004, minPx, side === 'long' ? px - lo : hi - px) || px * 0.01;
+    rr.side = side; rr.entry = px;
+    rr.stop = side === 'long' ? px - risk : px + risk;
+    rr.target = side === 'long' ? px + 2 * risk : px - 2 * risk;
+    rr.t0 = Math.max(0, idx - 2);
     drawRR();
-  }
+  };
+  let rrEls = null;
+  const rrBuild = (layer) => {
+    layer.innerHTML = `<div class="rr-zone p"></div><div class="rr-zone n"></div><div class="rr-line e"></div>
+      <div class="rr-tag p"></div><div class="rr-tag n"></div><div class="rr-tag e"></div>
+      <div class="rr-h" data-h="target" aria-label="Drag target"></div><div class="rr-h" data-h="stop" aria-label="Drag stop"></div><div class="rr-h e" data-h="entry" aria-label="Drag entry"></div>`;
+    rrEls = Object.fromEntries(['.rr-zone.p', '.rr-zone.n', '.rr-line.e', '.rr-tag.p', '.rr-tag.n', '.rr-tag.e', '[data-h=target]', '[data-h=stop]', '[data-h=entry]'].map((q, i) => [['zp', 'zn', 'le', 'tp', 'tn', 'te', 'ht', 'hs', 'he'][i], layer.querySelector(q)]));
+    layer.querySelectorAll('.rr-h').forEach((h) => {
+      h.addEventListener('pointerdown', (e) => {
+        e.preventDefault(); e.stopPropagation(); h.setPointerCapture(e.pointerId); h.classList.add('drag');
+        const rect = box.getBoundingClientRect(), which = h.dataset.h;
+        const startE = rr.entry, startS = rr.stop, startT = rr.target, x0 = e.clientX;
+        const startLogical = rr.t0;
+        const move = (ev) => {
+          const price = candles.coordinateToPrice(ev.clientY - rect.top); if (price == null) return;
+          if (which === 'entry') {
+            const d = price - startE; rr.entry = startE + d; rr.stop = startS + d; rr.target = startT + d;
+            const l = chart.timeScale().coordinateToLogical((chart.timeScale().logicalToCoordinate(startLogical) ?? 0) + ev.clientX - x0);
+            if (l != null) rr.t0 = Math.round(l);
+          } else if (which === 'stop') { if (rr.side === 'long' ? price < rr.entry : price > rr.entry) rr.stop = price; }
+          else if (rr.side === 'long' ? price > rr.entry : price < rr.entry) rr.target = price;
+          drawRR();
+        };
+        const up = () => { h.classList.remove('drag'); h.removeEventListener('pointermove', move); h.removeEventListener('pointerup', up); h.removeEventListener('pointercancel', up); };
+        h.addEventListener('pointermove', move); h.addEventListener('pointerup', up); h.addEventListener('pointercancel', up);
+      });
+    });
+  };
   function drawRR() {
     const layer = slot.querySelector('#rr-layer'), panel = slot.querySelector('#rr-panel');
     if (!layer) return;
-    layer.innerHTML = '';
-    const fmt = (v) => v.toFixed(v < 1 ? 4 : 2);
-    if (!rr.on) { panel.hidden = true; return; }
+    if (!rr.on) { panel.hidden = true; layer.innerHTML = ''; rrEls = null; return; }
     panel.hidden = false;
-    const ratios = [1, 1.5, 2, 3].map((r) => `<button class="ind${rr.ratio === r ? ' on' : ''}" data-r="${r}">1:${r}</button>`).join('');
-    if (rr.entry == null) { panel.innerHTML = `<span class="small muted">Tap the chart at your entry price.</span>`; return; }
-    if (rr.stop == null) { panel.innerHTML = `<span class="small muted">Entry ${fmt(rr.entry)}. Now tap your stop.</span>`; }
-    else {
-      const risk = Math.abs(rr.entry - rr.stop), long = rr.stop < rr.entry, target = rr.entry + (long ? 1 : -1) * risk * rr.ratio;
-      const qty = opts.sim ? Math.max(1, parseInt(slot.querySelector('#sim-qty')?.value, 10) || 100) : (trade.qty || 100);
-      panel.innerHTML = `<div class="row between" style="gap:8px;flex-wrap:wrap"><span class="small"><b>${long ? 'Long' : 'Short'}</b> · entry ${fmt(rr.entry)} · stop ${fmt(rr.stop)} · target ${fmt(target)}</span><span class="small muted">risk ${(risk / rr.entry * 100).toFixed(1)}% · $${(risk * qty).toFixed(2)} on ${qty} sh</span></div>
-        <div class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap">${ratios}<button class="ind add" data-r="clear">Clear</button>${opts.sim ? '<button class="ind add" data-r="use">Use as sim stop</button>' : ''}</div>`;
-      if (chart) {
-        const x0 = chart.timeScale().logicalToCoordinate(rr.t0) ?? 0;
-        const w = Math.max(60, box.clientWidth - 64 - x0);
-        const y = (p) => candles.priceToCoordinate(p);
-        const zone = (a, b, cls, label) => {
-          const ya = y(a), yb = y(b); if (ya == null || yb == null) return;
-          const top = Math.min(ya, yb), h = Math.abs(ya - yb);
-          layer.insertAdjacentHTML('beforeend', `<div class="rr-zone ${cls}" style="left:${x0}px;top:${top}px;width:${w}px;height:${h}px"><span>${label}</span></div>`);
-        };
-        zone(rr.entry, target, 'p', `${rr.ratio}R · ${fmt(target)}`);
-        zone(rr.entry, rr.stop, 'n', `1R · ${fmt(rr.stop)}`);
-        const ye = y(rr.entry); if (ye != null) layer.insertAdjacentHTML('beforeend', `<div class="rr-entry" style="left:${x0}px;top:${ye}px;width:${w}px"></div>`);
-      }
+    if (!rr.side) {
+      layer.innerHTML = ''; rrEls = null;
+      panel.innerHTML = `<div class="rr-pick"><button class="rr-long" data-r="long">Long position</button><button class="rr-short" data-r="short">Short position</button></div><div class="small muted" style="margin-top:8px">Placed at the current price. Then drag the entry, stop and target handles.</div>`;
+      return;
     }
-    if (rr.stop == null && chart) {
-      const x0 = chart.timeScale().logicalToCoordinate(rr.t0) ?? 0, ye = candles.priceToCoordinate(rr.entry);
-      if (ye != null) layer.insertAdjacentHTML('beforeend', `<div class="rr-entry" style="left:${x0}px;top:${ye}px;width:${Math.max(60, box.clientWidth - 64 - x0)}px"></div>`);
-    }
+    const risk = Math.abs(rr.entry - rr.stop), reward = Math.abs(rr.target - rr.entry), ratio = risk ? reward / risk : 0;
+    const qty = opts.sim ? Math.max(1, parseInt(slot.querySelector('#sim-qty')?.value, 10) || 100) : (trade.qty || 100);
+    const pct = (a) => (a / rr.entry * 100).toFixed(2) + '%';
+    panel.innerHTML = `<div class="rr-sum"><div><div class="k">${rr.side === 'long' ? 'Long' : 'Short'} · R:R</div><div class="v">1 : ${ratio.toFixed(2)}</div></div>
+        <div><div class="k">Risk · ${qty} sh</div><div class="v neg">−$${(risk * qty).toFixed(2)}</div></div><div><div class="k">Reward</div><div class="v pos">+$${(reward * qty).toFixed(2)}</div></div></div>
+      <div class="row" style="gap:6px;margin-top:10px;flex-wrap:wrap">${[1, 2, 3].map((r) => `<button class="ind" data-r="${r}">1:${r}</button>`).join('')}<button class="ind add" data-r="flip">${rr.side === 'long' ? 'Make short' : 'Make long'}</button>${opts.sim ? '<button class="ind add" data-r="use">Use stop in sim</button>' : ''}<button class="ind add" data-r="clear">Remove</button></div>`;
+    if (!chart) return;
+    if (!rrEls || !layer.contains(rrEls.zp)) rrBuild(layer);
+    const y = (p) => candles.priceToCoordinate(p);
+    const ye = y(rr.entry), ys = y(rr.stop), yt = y(rr.target);
+    const plotW = chart.timeScale().width() || box.clientWidth - 64, w = Math.min(plotW - 8, Math.max(150, plotW * 0.46));
+    const x0 = Math.max(0, Math.min(plotW - w, chart.timeScale().logicalToCoordinate(rr.t0) ?? 0));
+    const show = ye != null && ys != null && yt != null;
+    layer.style.display = show ? '' : 'none';
+    if (!show) return;
+    const put = (el, top, h) => { el.style.left = x0 + 'px'; el.style.width = w + 'px'; el.style.top = top + 'px'; if (h != null) el.style.height = h + 'px'; };
+    put(rrEls.zp, Math.min(ye, yt), Math.abs(ye - yt)); put(rrEls.zn, Math.min(ye, ys), Math.abs(ye - ys)); put(rrEls.le, ye);
+    const tag = (el, yy, text, above) => { el.textContent = text; el.style.left = (x0 + w - 6) + 'px'; el.style.top = yy + 'px'; el.style.transform = `translate(-100%, ${above ? 'calc(-100% - 4px)' : '4px'})`; };
+    tag(rrEls.tp, yt, `Target ${fmtP(rr.target)} · ${pct(reward)} · ${ratio.toFixed(2)}R`, yt < ye);
+    tag(rrEls.tn, ys, `Stop ${fmtP(rr.stop)} · ${pct(risk)}`, ys < ye);
+    rrEls.te.textContent = `Entry ${fmtP(rr.entry)}`; rrEls.te.style.left = (x0 + 6) + 'px'; rrEls.te.style.top = ye + 'px'; rrEls.te.style.transform = `translateY(${yt < ye ? '4px' : 'calc(-100% - 4px)'})`;
+    const hx = x0 + 26;
+    [[rrEls.ht, yt], [rrEls.hs, ys], [rrEls.he, ye]].forEach(([el, yy]) => { el.style.left = (el === rrEls.he ? x0 + w - 26 : hx) + 'px'; el.style.top = yy + 'px'; });
   }
   slot.querySelector('#rr-panel').onclick = (e) => {
     const b = e.target.closest('[data-r]'); if (!b) return;
     const r = b.dataset.r;
-    if (r === 'clear') { rr.entry = rr.stop = null; }
-    else if (r === 'use') { const st = slot.querySelector('#sim-stop'); if (st && rr.stop != null) { st.value = rr.stop.toFixed(rr.stop < 1 ? 4 : 2); st.dispatchEvent(new Event('change')); } }
-    else { rr.ratio = +r; settings.rrRatio = rr.ratio; saveSettings(); }
+    if (r === 'long' || r === 'short') place(r);
+    else if (r === 'clear') { rr.side = null; }
+    else if (r === 'flip') { const d1 = rr.entry - rr.stop, d2 = rr.target - rr.entry; rr.side = rr.side === 'long' ? 'short' : 'long'; rr.stop = rr.entry + d1; rr.target = rr.entry - d2; }
+    else if (r === 'use') { const st = slot.querySelector('#sim-stop'); if (st) { st.value = fmtP(rr.stop); st.dispatchEvent(new Event('change')); } }
+    else { const risk = Math.abs(rr.entry - rr.stop); rr.target = rr.side === 'long' ? rr.entry + risk * +r : rr.entry - risk * +r; }
     drawRR();
   };
   paintInds();
