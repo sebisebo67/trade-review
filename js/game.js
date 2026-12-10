@@ -168,9 +168,9 @@ export function badgeSvg(b, i = 0) {
 
 // ---- edge label per pattern (expectancy and sample size)
 export function edgeLabel(st) {
-  if (st.count < 10) return { cls: 'unproven', text: st.count ? `unproven · ${st.count}/10 trades` : 'no trades yet' };
+  if (st.count < 10) return { cls: 'unproven', text: st.count ? `Unproven · ${st.count}/10 trades` : 'No trades yet' };
   const e = st.avgR != null ? st.avgR : st.avgPnl > 0 ? 0.1 : -0.1;
-  if (e < 0) return { cls: 'negative', text: 'negative edge' };
-  if (st.count >= 20 && e >= 0.3) return { cls: 'strong', text: 'strong edge' };
-  return { cls: 'promising', text: 'promising' };
+  if (e < 0) return { cls: 'negative', text: 'Negative edge' };
+  if (st.count >= 20 && e >= 0.3) return { cls: 'strong', text: 'Strong edge' };
+  return { cls: 'promising', text: 'Promising edge' };
 }

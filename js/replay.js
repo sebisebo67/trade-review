@@ -70,34 +70,49 @@ function errorText(e) {
 
 const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 
+const IC = {
+  play: '<svg viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></svg>',
+  pause: '<svg viewBox="0 0 24 24"><rect x="7" y="5.5" width="3.4" height="13" rx="1" fill="currentColor"/><rect x="13.6" y="5.5" width="3.4" height="13" rx="1" fill="currentColor"/></svg>',
+  back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 6.5L9 12l5.5 5.5"/></svg>',
+  fwd: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 6.5L15 12l-5.5 5.5"/></svg>',
+  restart: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 6v12M17.5 6.5L12 12l5.5 5.5"/></svg>',
+  end: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 6v12M6.5 6.5L12 12l-5.5 5.5"/></svg>',
+};
 export async function mountReplay(slot, trade, tag, settings, saveSettings, opts = {}) {
   let tf = settings.chartTf || '5';
   const tz = settings.tz || 'ET';
   slot.innerHTML = `
     <div class="spacer"></div>
-    <div class="row between" style="flex-wrap:wrap;gap:8px">
+    <div class="row between tf-row" style="flex-wrap:wrap;gap:8px">
       <div class="seg" id="tf">${Object.keys(TF).map((k) => `<button data-tf="${k}" class="${k === tf ? 'on' : ''}">${k}m</button>`).join('')}</div>
       ${trade.noFills ? '<span></span>' : '<label class="small muted row" style="gap:6px"><input type="checkbox" id="blind" style="min-height:auto;width:auto"> Hide my trades</label>'}
     </div>
-    <div class="row" style="flex-wrap:wrap;gap:4px 14px;margin-top:8px">
-      <label class="small muted row" style="gap:6px"><input type="checkbox" id="o-vwap" ${settings.chVwap !== false ? 'checked' : ''} style="min-height:auto;width:auto"> VWAP</label>
-      <label class="small muted row" style="gap:6px"><input type="checkbox" id="o-ext" ${settings.chExt !== false ? 'checked' : ''} style="min-height:auto;width:auto"> Pre/after-market shading</label>
-      <label class="small muted row" style="gap:6px"><input type="checkbox" id="o-lvl" ${settings.chLvl !== false ? 'checked' : ''} style="min-height:auto;width:auto"> PM high · prev. close</label>
+    <div class="ind-bar" id="inds" role="group" aria-label="Indicators and tools"></div>
+    <div class="ind-panel" id="ind-panel" hidden>
+      <div class="row" style="gap:6px;flex-wrap:wrap">
+        <select id="ma-t" aria-label="Average type"><option value="ema">EMA</option><option value="sma">SMA</option></select>
+        <input id="ma-p" inputmode="numeric" value="50" aria-label="Period" style="width:76px">
+        <button class="secondary" id="ma-add">Add</button>
+      </div>
+      <div class="ind-list" id="ma-list"></div>
     </div>
     <div class="spacer"></div>
-    <div id="lw" style="height:340px;border-radius:10px;overflow:hidden"></div>
-    <div class="row between" style="margin-top:8px;flex-wrap:wrap;gap:6px">
-      <div class="row" style="gap:6px">
-        <button class="secondary" id="rs" aria-label="Restart replay">⏮</button>
-        <button class="secondary" id="sb" aria-label="Back one bar">◀</button>
-        <button id="pp" aria-label="Play" style="min-width:72px">Play</button>
-        <button class="secondary" id="sf" aria-label="Forward one bar">▶|</button>
-        <button class="secondary" id="all" aria-label="Show whole day">⏭</button>
+    <div class="chart-wrap"><div id="lw" style="height:380px;border-radius:14px;overflow:hidden"></div><div id="rr-layer" class="rr-layer"></div></div>
+    <div class="rr-panel" id="rr-panel" hidden></div>
+    <div class="ctl-bar">
+      <div class="ctl-pill">
+        <button class="ctl" id="rs" aria-label="Restart replay">${IC.restart}</button>
+        <button class="ctl" id="sb" aria-label="Back one bar">${IC.back}</button>
+        <button class="ctl play" id="pp" aria-label="Play">${IC.play}</button>
+        <button class="ctl" id="sf" aria-label="Forward one bar">${IC.fwd}</button>
+        <button class="ctl" id="all" aria-label="Show whole day">${IC.end}</button>
       </div>
-      <select id="from" aria-label="Replay start"><option value="pm" ${trade.noFills ? 'selected' : ''}>Start 4:00 (pre-market)</option><option value="open" ${trade.noFills ? '' : 'selected'}>Start at the open</option></select>
-      <select id="spd" aria-label="Replay speed">
-        <option value="1">1 bar/s</option><option value="2" selected>2 bars/s</option><option value="4">4 bars/s</option><option value="8">8 bars/s</option><option value="16">16 bars/s</option>
-      </select>
+      <div class="ctl-opts">
+        <select id="from" class="pill-sel" aria-label="Replay start"><option value="pm" ${trade.noFills ? 'selected' : ''}>From 4:00</option><option value="open" ${trade.noFills ? '' : 'selected'}>From the open</option></select>
+        <select id="spd" class="pill-sel" aria-label="Replay speed">
+          <option value="1">1 bar/s</option><option value="2" selected>2 bars/s</option><option value="4">4 bars/s</option><option value="8">8 bars/s</option><option value="16">16 bars/s</option>
+        </select>
+      </div>
     </div>
     <div class="small muted" id="rstat" style="margin-top:6px">Loading chart…</div>
     ${opts.sim ? `<div class="sim" id="sim">
@@ -152,7 +167,33 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
       return out;
     });
   };
-  const opt = (id) => !!slot.querySelector('#' + id)?.checked;
+  const OPT_KEY = { 'o-vwap': 'chVwap', 'o-ext': 'chExt', 'o-lvl': 'chLvl' };
+  const opt = (id) => settings[OPT_KEY[id]] !== false;
+  // Moving averages the trader picked (kept in settings, so they follow every chart).
+  if (!Array.isArray(settings.chMAs)) settings.chMAs = [{ t: 'ema', p: 9, on: true }, { t: 'ema', p: 20, on: false }, { t: 'sma', p: 200, on: false }];
+  const MA_COLORS = ['#B39DFF', '#5ED3C9', '#F28DC7', '#C9CDD6', '#9BE27A', '#7FA8FF'];
+  const maKey = (m) => m.t + m.p;
+  const maColor = (i) => MA_COLORS[i % MA_COLORS.length];
+  let maSeries = [];
+  const computeMAs = () => {
+    for (const m of settings.chMAs) {
+      const k = maKey(m), a = 2 / (m.p + 1);
+      let sum = 0, ema = null;
+      data.forEach((b, i) => {
+        b.ma = b.ma || {};
+        if (m.t === 'sma') { sum += b.close; if (i >= m.p) sum -= data[i - m.p].close; b.ma[k] = i >= m.p - 1 ? sum / m.p : null; }
+        else { ema = ema == null ? b.close : b.close * a + ema * (1 - a); b.ma[k] = i >= m.p - 1 ? ema : null; }
+      });
+    }
+  };
+  const maPoint = (b, m) => (b.ma && b.ma[maKey(m)] != null ? { time: b.time, value: b.ma[maKey(m)] } : { time: b.time });
+  const buildMASeries = () => {
+    if (!chart) return;
+    maSeries.forEach((x) => chart.removeSeries(x.s));
+    maSeries = settings.chMAs.map((m, i) => ({ m, s: chart.addSeries(LineSeries, { color: maColor(i), lineWidth: 1.5, lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false }) }));
+  };
+  // R/R tool: tap the entry price, then the stop; the target follows the chosen ratio. Works long and short.
+  const rr = { on: false, entry: null, stop: null, t0: null, ratio: settings.rrRatio || 2 };
   // ---- simulator state
   const sim = { pos: 0, avg: 0, realized: 0, fills: [], stop: null, firstRisk: null, ended: false, revealed: !opts.sim };
   const simFill = (side, qty, price = curPrice(), why = '') => {
@@ -234,7 +275,7 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
     });
   };
 
-  const colors = () => ({ up: css('--pos-fill') || '#0aac23', down: css('--neg-fill') || '#dc3c3d', text: css('--ink-2'), grid: css('--grid'), bg: css('--surface') });
+  const colors = () => ({ up: css('--pos-fill') || '#0aac23', down: css('--neg-fill') || '#dc3c3d', text: css('--ink-2'), grid: css('--grid'), bg: css(opts.bleed ? '--page' : '--surface') });
 
   const drawMarkers = () => {
     if (!candles) return;
@@ -244,14 +285,14 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
       time: m.bt,
       position: m.side === 'sell' ? 'aboveBar' : 'belowBar',
       shape: m.side === 'sell' ? 'arrowDown' : 'arrowUp',
-      color: m.side === 'sell' ? '#dc3c3d' : '#257de0',
+      color: m.side === 'sell' ? css('--neg-fill') : css('--pos-fill'),
       text: `${m.side === 'sell' ? 'S' : 'B'} ${+m.qty.toFixed(2)} @ ${m.price}`,
     })).sort((a, b) => a.time - b.time);
     if (opts.sim) {
-      for (const f of sim.fills) if (f.time - (f.time % barSec()) <= nowT) marks.push({ time: f.time - (f.time % barSec()), position: f.side === 'sell' ? 'aboveBar' : 'belowBar', shape: 'circle', color: '#9887ef', text: `SIM ${f.side === 'sell' ? 'S' : 'B'} ${f.qty}${f.why === 'stop' ? ' stop' : ''}` });
+      for (const f of sim.fills) if (f.time - (f.time % barSec()) <= nowT) marks.push({ time: f.time - (f.time % barSec()), position: f.side === 'sell' ? 'aboveBar' : 'belowBar', shape: 'circle', color: '#B39DFF', text: `SIM ${f.side === 'sell' ? 'S' : 'B'} ${f.qty}${f.why === 'stop' ? ' stop' : ''}` });
       if (sim.revealed) for (const rt of opts.realTrades || []) for (const f of rt.fills.length ? rt.fills : []) {
         const ct = wallToChartTime(f.time, tz); const bt = ct - (ct % barSec());
-        if (bt <= nowT) marks.push({ time: bt, position: f.side === 'sell' ? 'aboveBar' : 'belowBar', shape: f.side === 'sell' ? 'arrowDown' : 'arrowUp', color: f.side === 'sell' ? '#dc3c3d' : '#257de0', text: `REAL ${f.side === 'sell' ? 'S' : 'B'} ${+f.qty.toFixed(2)}` });
+        if (bt <= nowT) marks.push({ time: bt, position: f.side === 'sell' ? 'aboveBar' : 'belowBar', shape: f.side === 'sell' ? 'arrowDown' : 'arrowUp', color: f.side === 'sell' ? css('--neg-fill') : css('--pos-fill'), text: `REAL ${f.side === 'sell' ? 'S' : 'B'} ${+f.qty.toFixed(2)}` });
       }
       marks.sort((a, b) => a.time - b.time);
     }
@@ -261,15 +302,15 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
     const entered = fillMarks()[0]?.bt <= nowT;
     if (!blind && entered) {
       const add = (price, color, title, style = LineStyle.Dashed) => { if (price > 0) lines.push(candles.createPriceLine({ price, color, lineWidth: 1, lineStyle: style, axisLabelVisible: true, title })); };
-      add(trade.entryPrice, '#888888', 'entry', LineStyle.Dotted);
-      add(+tag?.stop, '#dc3c3d', 'stop');
-      add(+tag?.target, '#0aac23', 'target');
+      add(trade.entryPrice, css('--ink-3') || '#888', 'entry', LineStyle.Dotted);
+      add(+tag?.stop, css('--neg-fill'), 'stop');
+      add(+tag?.target, css('--pos-fill'), 'target');
     }
     lvlLines.forEach((l) => candles.removePriceLine(l));
     lvlLines = [];
     if (opt('o-lvl')) {
-      if (levels.prevClose) lvlLines.push(candles.createPriceLine({ price: levels.prevClose, color: '#8a63c9', lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: 'prev close' }));
-      if (levels.pmh && nowT >= levels.open930) lvlLines.push(candles.createPriceLine({ price: levels.pmh, color: '#ff8a3d', lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: 'PM high' }));
+      if (levels.prevClose) lvlLines.push(candles.createPriceLine({ price: levels.prevClose, color: css('--ink-3') || '#888', lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: 'prev close' }));
+      if (levels.pmh && nowT >= levels.open930) lvlLines.push(candles.createPriceLine({ price: levels.pmh, color: '#B39DFF', lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: 'PM high' }));
     }
   };
 
@@ -281,23 +322,30 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
     stat.textContent = trade.hideInfo ? `${chartTimeLabel(ct)} New York time · bar ${idx + 1}/${data.length}` : `${d.slice(0, 10)} · ${chartTimeLabel(ct)} New York time · bar ${idx + 1}/${data.length}`;
   };
 
+  const alpha = (hex, a) => { const h = (hex || '#888888').replace('#', ''); const n = parseInt(h.length === 3 ? h.replace(/./g, '$&$&') : h, 16); return `rgba(${n >> 16 & 255},${n >> 8 & 255},${n & 255},${a})`; };
+  let volUp, volDn;
+  const volColor = (b) => (b.close >= b.open ? volUp : volDn);
   const render = (full) => {
+    volUp = alpha(css('--pos-fill'), .22); volDn = alpha(css('--neg-fill'), .22);
     if (full) {
       candles.setData(data.slice(0, idx).concat(data[idx] ? [shown(data[idx], idx)] : []));
       bgS.setData(data.slice(0, idx + 1).map(bgPoint));
       vwapS.setData(opt('o-vwap') ? data.slice(0, idx + 1).map(vwapPoint) : []);
-      vol.setData(data.slice(0, idx + 1).map((b) => ({ time: b.time, value: b.v, color: b.close >= b.open ? 'rgba(34,211,154,.38)' : 'rgba(255,77,109,.38)' })));
+      maSeries.forEach(({ m, s: se }) => se.setData(m.on ? data.slice(0, idx + 1).map((b) => maPoint(b, m)) : []));
+      vol.setData(data.slice(0, idx + 1).map((b) => ({ time: b.time, value: b.v, color: volColor(b) })));
     } else {
       const b = shown(data[idx], idx);
       candles.update(b);
       bgS.update(bgPoint(b));
       if (opt('o-vwap') && sub >= last()) vwapS.update(vwapPoint(b));
-      vol.update({ time: b.time, value: b.v, color: b.close >= b.open ? 'rgba(34,211,154,.38)' : 'rgba(255,77,109,.38)' });
+      if (sub >= last()) maSeries.forEach(({ m, s: se }) => m.on && se.update(maPoint(data[idx], m)));
+      vol.update({ time: b.time, value: b.v, color: volColor(b) });
     }
     followView();
     drawMarkers();
+    drawRR();
     status();
-    slot.querySelector('#pp').textContent = timer ? 'Pause' : 'Play';
+    setPP(!!timer);
     simUI();
   };
 
@@ -316,7 +364,8 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
     viewW = Math.max(5, r.to - r.from);
     viewGap = Math.max(-viewW + 3, Math.min(viewW, r.to - idx));
   };
-  const stop = () => { clearTimeout(timer); timer = null; slot.querySelector('#pp').textContent = 'Play'; };
+  function setPP(on) { const b = slot.querySelector('#pp'); b.innerHTML = on ? IC.pause : IC.play; b.setAttribute('aria-label', on ? 'Pause' : 'Play'); }
+  const stop = () => { clearTimeout(timer); timer = null; setPP(false); };
   const play = () => {
     if (atEnd()) return;
     const spd = +slot.querySelector('#spd').value;
@@ -329,12 +378,13 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
       timer = setTimeout(tick, 1000 / (spd * (last() + 1)));
     };
     timer = setTimeout(tick, 1000 / (spd * (last() + 1)));
-    slot.querySelector('#pp').textContent = 'Pause';
+    setPP(true);
   };
 
   const load = async () => {
     stop();
     stat.textContent = 'Loading chart…';
+    if (!chart) box.classList.add('skel');
     let res;
     try { res = await fetchBars(trade.symbol, trade.date, tf); }
     catch (e) { stat.innerHTML = `<div class="note">${errorText(e)}</div>`; slot.querySelectorAll('button,select,#blind').forEach((x) => (x.disabled = true)); if (chart) { chart.remove(); chart = null; } box.style.display = 'none'; return; }
@@ -349,6 +399,7 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
       pv += ((b.high + b.low + b.close) / 3) * b.v; vv += b.v;
       b.vwap = vv ? pv / vv : null;
     }
+    computeMAs();
     {
       const ds = wallToChartTime(trade.date + 'T00:00:00', 'ET');
       levels.open930 = ds + 9.5 * 3600;
@@ -379,7 +430,7 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
       const c = colors();
       chart = createChart(box, {
         autoSize: true,
-        layout: { background: { color: c.bg }, textColor: c.text, attributionLogo: true },
+        layout: { background: { color: c.bg }, textColor: c.text, attributionLogo: false, fontFamily: 'Inter, sans-serif', fontSize: 11 },
         grid: { vertLines: { color: c.grid }, horzLines: { color: c.grid } },
         crosshair: { mode: CrosshairMode.Normal },
         timeScale: { timeVisible: true, secondsVisible: false, rightOffset: 8, ...(trade.hideInfo ? { tickMarkFormatter: (t) => new Date(t * 1000).toISOString().slice(11, 16) } : {}) },
@@ -391,12 +442,17 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
       candles = chart.addSeries(CandlestickSeries, { upColor: c.up, downColor: c.down, borderVisible: false, wickUpColor: c.up, wickDownColor: c.down });
       vol = chart.addSeries(HistogramSeries, { priceScaleId: 'vol', priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false });
       chart.priceScale('vol').applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
-      vwapS = chart.addSeries(LineSeries, { color: '#e08a00', lineWidth: 2, lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false, title: 'VWAP' });
+      vwapS = chart.addSeries(LineSeries, { color: '#FFB547', lineWidth: 1.5, lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false, title: 'VWAP' });
       markersApi = createSeriesMarkers(candles, []);
+      buildMASeries();
+      chart.timeScale().subscribeVisibleLogicalRangeChange(() => requestAnimationFrame(drawRR));
+      chart.subscribeClick(onChartTap); chart.subscribeDblClick(onChartTap);
+      new ResizeObserver(() => drawRR()).observe(box);
       chart.timeScale().subscribeVisibleLogicalRangeChange(onUserRange);
       box.__range = () => chart.timeScale().getVisibleLogicalRange();
     }
     render(true);
+    box.classList.remove('skel');
     if (res.feed === 'iex') stat.textContent += ' · IEX-only volume (partial)';
   };
 
@@ -439,9 +495,90 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
     slot.querySelector('#sim-end').onclick = simEnd;
   }
   slot.querySelector('#from').onchange = () => { stop(); load(); };
-  for (const [id, key] of [['o-vwap', 'chVwap'], ['o-ext', 'chExt'], ['o-lvl', 'chLvl']]) {
-    slot.querySelector('#' + id).onchange = (e) => { settings[key] = e.target.checked; saveSettings(); if (chart && data.length) render(true); };
+  const paintInds = () => {
+    const chip = (id, label, on, color, extra = '') => `<button class="ind${on ? ' on' : ''}" data-i="${id}" aria-pressed="${on}"${extra}>${color ? `<i style="background:${color}"></i>` : ''}${label}</button>`;
+    slot.querySelector('#inds').innerHTML =
+      chip('rr', 'R/R', rr.on, '', rr.on ? ' style="box-shadow:inset 0 0 0 1px var(--accent);color:var(--accent-text)"' : '') + '<span class="ind-sep"></span>' +
+      chip('o-vwap', 'VWAP', opt('o-vwap'), '#FFB547') +
+      settings.chMAs.map((m, i) => chip('ma' + i, `${m.t.toUpperCase()} ${m.p}`, m.on, maColor(i))).join('') +
+      chip('o-lvl', 'Levels', opt('o-lvl'), '#B39DFF') +
+      chip('o-ext', 'Ext. hours', opt('o-ext'), '') + '<span class="ind-sep"></span>' +
+      `<button class="ind add" data-i="add" aria-expanded="${!slot.querySelector('#ind-panel').hidden}">+ Indicator</button>`;
+    slot.querySelector('#ma-list').innerHTML = settings.chMAs.map((m, i) => `<span class="ind on"><i style="background:${maColor(i)}"></i>${m.t.toUpperCase()} ${m.p}<button class="x" data-rm="${i}" aria-label="Remove ${m.t.toUpperCase()} ${m.p}">×</button></span>`).join('');
+  };
+  const redraw = () => { if (chart && data.length) { computeMAs(); render(true); } };
+  slot.querySelector('#inds').onclick = (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    const id = b.dataset.i;
+    if (id === 'add') { const p = slot.querySelector('#ind-panel'); p.hidden = !p.hidden; }
+    else if (id === 'rr') { rr.on = !rr.on; if (!rr.on) { rr.entry = rr.stop = null; } drawRR(); }
+    else if (id.startsWith('ma')) { const m = settings.chMAs[+id.slice(2)]; m.on = !m.on; saveSettings(); redraw(); }
+    else { settings[OPT_KEY[id]] = !opt(id); saveSettings(); redraw(); }
+    paintInds();
+  };
+  slot.querySelector('#ma-add').onclick = () => {
+    const t = slot.querySelector('#ma-t').value, p = Math.min(500, Math.max(2, parseInt(slot.querySelector('#ma-p').value, 10) || 0));
+    if (!settings.chMAs.some((m) => m.t === t && m.p === p)) settings.chMAs.push({ t, p, on: true });
+    else settings.chMAs.find((m) => m.t === t && m.p === p).on = true;
+    saveSettings(); buildMASeries(); redraw(); paintInds();
+  };
+  slot.querySelector('#ma-list').onclick = (e) => {
+    const b = e.target.closest('[data-rm]'); if (!b) return;
+    settings.chMAs.splice(+b.dataset.rm, 1); saveSettings(); buildMASeries(); redraw(); paintInds();
+  };
+  // ---- R/R tool drawing (an overlay on top of the chart, kept in step with zoom and scroll)
+  function onChartTap(param) {
+    if (!rr.on || !param.point || !candles) return;
+    const price = candles.coordinateToPrice(param.point.y);
+    const logical = chart.timeScale().coordinateToLogical(param.point.x);
+    if (price == null || logical == null) return;
+    if (rr.entry == null || rr.stop != null) { rr.entry = price; rr.stop = null; rr.t0 = logical; }
+    else if (Math.abs(price - rr.entry) > 1e-6) rr.stop = price;
+    drawRR();
   }
+  function drawRR() {
+    const layer = slot.querySelector('#rr-layer'), panel = slot.querySelector('#rr-panel');
+    if (!layer) return;
+    layer.innerHTML = '';
+    const fmt = (v) => v.toFixed(v < 1 ? 4 : 2);
+    if (!rr.on) { panel.hidden = true; return; }
+    panel.hidden = false;
+    const ratios = [1, 1.5, 2, 3].map((r) => `<button class="ind${rr.ratio === r ? ' on' : ''}" data-r="${r}">1:${r}</button>`).join('');
+    if (rr.entry == null) { panel.innerHTML = `<span class="small muted">Tap the chart at your entry price.</span>`; return; }
+    if (rr.stop == null) { panel.innerHTML = `<span class="small muted">Entry ${fmt(rr.entry)}. Now tap your stop.</span>`; }
+    else {
+      const risk = Math.abs(rr.entry - rr.stop), long = rr.stop < rr.entry, target = rr.entry + (long ? 1 : -1) * risk * rr.ratio;
+      const qty = opts.sim ? Math.max(1, parseInt(slot.querySelector('#sim-qty')?.value, 10) || 100) : (trade.qty || 100);
+      panel.innerHTML = `<div class="row between" style="gap:8px;flex-wrap:wrap"><span class="small"><b>${long ? 'Long' : 'Short'}</b> · entry ${fmt(rr.entry)} · stop ${fmt(rr.stop)} · target ${fmt(target)}</span><span class="small muted">risk ${(risk / rr.entry * 100).toFixed(1)}% · $${(risk * qty).toFixed(2)} on ${qty} sh</span></div>
+        <div class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap">${ratios}<button class="ind add" data-r="clear">Clear</button>${opts.sim ? '<button class="ind add" data-r="use">Use as sim stop</button>' : ''}</div>`;
+      if (chart) {
+        const x0 = chart.timeScale().logicalToCoordinate(rr.t0) ?? 0;
+        const w = Math.max(60, box.clientWidth - 64 - x0);
+        const y = (p) => candles.priceToCoordinate(p);
+        const zone = (a, b, cls, label) => {
+          const ya = y(a), yb = y(b); if (ya == null || yb == null) return;
+          const top = Math.min(ya, yb), h = Math.abs(ya - yb);
+          layer.insertAdjacentHTML('beforeend', `<div class="rr-zone ${cls}" style="left:${x0}px;top:${top}px;width:${w}px;height:${h}px"><span>${label}</span></div>`);
+        };
+        zone(rr.entry, target, 'p', `${rr.ratio}R · ${fmt(target)}`);
+        zone(rr.entry, rr.stop, 'n', `1R · ${fmt(rr.stop)}`);
+        const ye = y(rr.entry); if (ye != null) layer.insertAdjacentHTML('beforeend', `<div class="rr-entry" style="left:${x0}px;top:${ye}px;width:${w}px"></div>`);
+      }
+    }
+    if (rr.stop == null && chart) {
+      const x0 = chart.timeScale().logicalToCoordinate(rr.t0) ?? 0, ye = candles.priceToCoordinate(rr.entry);
+      if (ye != null) layer.insertAdjacentHTML('beforeend', `<div class="rr-entry" style="left:${x0}px;top:${ye}px;width:${Math.max(60, box.clientWidth - 64 - x0)}px"></div>`);
+    }
+  }
+  slot.querySelector('#rr-panel').onclick = (e) => {
+    const b = e.target.closest('[data-r]'); if (!b) return;
+    const r = b.dataset.r;
+    if (r === 'clear') { rr.entry = rr.stop = null; }
+    else if (r === 'use') { const st = slot.querySelector('#sim-stop'); if (st && rr.stop != null) { st.value = rr.stop.toFixed(rr.stop < 1 ? 4 : 2); st.dispatchEvent(new Event('change')); } }
+    else { rr.ratio = +r; settings.rrRatio = rr.ratio; saveSettings(); }
+    drawRR();
+  };
+  paintInds();
   if (slot.querySelector('#blind')) slot.querySelector('#blind').onchange = drawMarkers;
   load();
 }

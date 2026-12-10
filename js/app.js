@@ -59,7 +59,6 @@ let syncReady = false;
 let dirtyBeforeSync = false;
 async function save() {
   recompute();
-  checkRewards();
   await S.set('state', state);
   if (Sync.getUser()) {
     if (!syncReady) dirtyBeforeSync = true;
@@ -172,15 +171,17 @@ function route() {
   const params = new URLSearchParams(query || '');
   const [name, arg] = path.split('/');
   const tab = { journal: 'journal', progress: 'journal', dash: 'journal', calendar: 'journal', trades: 'trades', trade: 'trades', import: 'trades', add: 'trades',
-    playbook: 'playbook', patterns: 'playbook', pb: 'playbook', library: 'playbook', lib: 'playbook', libadd: 'playbook', train: 'playbook', sim: 'playbook',
-    settings: 'settings', more: 'settings' }[name] || 'journal';
+    playbook: 'playbook', patterns: 'playbook', pb: 'playbook', library: 'playbook', lib: 'playbook', libadd: 'playbook', replay: 'train', train: 'train', sim: 'train',
+    community: 'community', settings: '', more: '' }[name] ?? 'journal';
   document.querySelectorAll('.tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
-  const views = { journal, progress, dash: journal, calendar: journal, patterns: playbook, playbook, pb: pbDetail, train, sim: simView,
+  const views = { journal, progress: journal, community, dash: journal, calendar: journal, patterns: playbook, playbook, pb: pbDetail, replay: replayHub, train: replayHub, sim: simView,
     trades: tradeList, trade: tradeDetail, more, settings: more, import: importView, add: addTrade, library, lib: libDetail, libadd: libAdd };
   const fn = views[name] || journal;
-  filtersEl.style.display = ['journal', 'dash', 'calendar', 'trades', 'playbook', 'patterns', 'pb'].includes(name) || !views[name] ? '' : 'none';
+  document.getElementById('fpill').hidden = !(['journal', 'dash', 'calendar', 'trades', 'playbook', 'patterns', 'pb'].includes(name) || !views[name]);
+  paintFilterPill();
   view.innerHTML = '';
-  if (!keepScroll) window.scrollTo(0, 0);
+  view.classList.toggle('enter', !keepScroll);
+  if (!keepScroll) { void view.offsetWidth; window.scrollTo(0, 0); }
   keepScroll = false;
   fn(arg && decodeURIComponent(arg), params);
 }
@@ -191,6 +192,16 @@ for (const id of ['period', 'account']) {
 }
 
 function setTitle(t) { titleEl.textContent = t; document.title = t + ' · Trade Review'; }
+
+// Light / dark: follows the phone until the user picks one.
+const themeBtn = document.getElementById('theme-btn');
+const SUN = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5.3 5.3l1.8 1.8M16.9 16.9l1.8 1.8M5.3 18.7l1.8-1.8M16.9 7.1l1.8-1.8"/></svg>';
+const MOON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M19 14.5A7.5 7.5 0 0 1 9.5 5a7.5 7.5 0 1 0 9.5 9.5z"/></svg>';
+const isDark = () => (document.documentElement.dataset.theme || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark')) === 'dark';
+function paintThemeBtn() { if (!themeBtn) { document.querySelector('meta[name=theme-color]').content = isDark() ? '#0B0C0F' : '#F4F2ED'; return; } themeBtn.innerHTML = isDark() ? SUN : MOON; themeBtn.setAttribute('aria-label', isDark() ? 'Switch to light mode' : 'Switch to dark mode'); document.querySelector('meta[name=theme-color]').content = isDark() ? '#0B0C0F' : '#F4F2ED'; }
+if (themeBtn) themeBtn.onclick = () => { const t = isDark() ? 'light' : 'dark'; document.documentElement.dataset.theme = t; localStorage.setItem('theme', t); paintThemeBtn(); route(); };
+paintThemeBtn();
+addEventListener('scroll', () => document.getElementById('top').classList.toggle('scrolled', scrollY > 4), { passive: true });
 function html(s) { view.insertAdjacentHTML('beforeend', s); }
 
 // ---------- Dashboard ----------
@@ -200,42 +211,123 @@ function statTile(k, v, s, c = '') {
 }
 
 function journal(_, params) {
-  setTitle('Journal');
+  setTitle('Desk');
   const tab = (params && params.get('v')) || 'overview';
-  html(`<div class="seg seg-wide" id="jtabs">${[['overview', 'Overview'], ['calendar', 'Calendar'], ['insights', 'Insights']].map(([k, l]) => `<a href="#journal?v=${k}" class="${k === tab ? 'on' : ''}">${l}</a>`).join('')}</div>`);
-  if (!trades.length) { statusStrip(); nextStep(); return emptyState(); }
-  if (tab === 'calendar') return calendar(true);
+  html(`<div class="seg seg-wide" id="jtabs">${[['overview', 'Overview'], ['insights', 'Insights']].map(([k, l]) => `<a href="#journal?v=${k}" class="${k === tab ? 'on' : ''}">${l}</a>`).join('')}</div>`);
+  if (!trades.length) { nextStep(); return emptyState(); }
   if (tab === 'insights') { detailStats(); return insights(); }
   dash();
+  bestPattern();
+  nextStep();
+  calendar(true);
 }
 
-// Overview: what matters at a glance. Details live in Calendar and Insights.
+const PERIOD_LABEL = { all: 'All time', ytd: 'This year', 90: 'Last 90 days', 30: 'Last 30 days', month: 'This month' };
+// Return of one trade on the capital it used (entry price × shares).
+const tradeReturn = (t) => (t.entryPrice > 0 && t.qty > 0 ? t.pnl / (t.entryPrice * t.qty) : null);
+const bigMoney = (v) => `<span class="cur">${v < 0 ? '−' : v > 0 ? '+' : ''}$</span><span class="n">${Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>`;
+const pctSigned = (v, d = 1) => (v == null ? '–' : (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v * 100).toFixed(d) + '%');
+
+// Overview: the result, the numbers that matter, the best pattern, the calendar.
+// The big Desk number counts up the first time it is shown in a session.
+function countUp(el) {
+  if (!el || ui.counted || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  if (document.getElementById('intro')) { setTimeout(() => document.body.contains(el) && countUp(el), 250); return; }
+  ui.counted = true;
+  const txt = el.textContent, target = parseFloat(txt.replace(/,/g, '')), dec = (txt.split('.')[1] || '').length;
+  if (!isFinite(target) || !target) return;
+  const t0 = performance.now(), D = 900;
+  const step = (now) => {
+    const k = Math.min(1, (now - t0) / D), e = 1 - Math.pow(1 - k, 3);
+    el.textContent = (target * e).toLocaleString('en-US', { minimumFractionDigits: dec, maximumFractionDigits: dec });
+    if (k < 1 && document.body.contains(el)) requestAnimationFrame(step); else el.textContent = txt;
+  };
+  requestAnimationFrame(step);
+}
+
 function dash() {
   const list = filtered();
+  const closed = list.filter((t) => !t.open);
   const st = C.summarize(list, state.tags);
-  html(`
-    <div class="card hero-card">
-      <div class="row between"><h2 style="margin:0">Net P/L</h2><span class="small muted">${st.count} trade${st.count === 1 ? '' : 's'}</span></div>
-      <div class="hero ${cls(st.total)}">${money(st.total)}</div>
-      <div class="small muted">Gross ${money(st.gross)} · fees ${money(-st.fees)}${st.simulatedFees ? ' <a href="#settings" title="Some fees are estimates">(incl. estimates)</a>' : ''}</div>
-      <div id="eq" class="chart" style="margin-top:10px"></div>
-    </div>
-    <div class="grid kpis">
-      ${statTile('Win rate', pct(st.winRate), `${st.wins}W · ${st.losses}L`)}
-      ${statTile('Avg realized R', st.avgR == null ? '–' : num(st.avgR, 2) + 'R', st.rCount ? `${st.rCount} trades with a stop` : 'enter stops to see it', cls(st.avgR))}
-      ${statTile('Avg per trade', money(st.avgPnl), '', cls(st.avgPnl))}
-      ${statTile('Profit factor', st.profitFactor == null ? '–' : num(st.profitFactor, 2), 'gains ÷ losses')}
-    </div>`);
-  nextStep();
-  statusStrip();
+  const acct = +state.settings.accountSize || 0;
+  const rets = (arr) => arr.map(tradeReturn).filter((v) => v != null);
+  const avg = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : null);
+  const winRet = avg(rets(closed.filter((t) => t.pnl > 0)));
+  const lossRet = avg(rets(closed.filter((t) => t.pnl < 0)));
+  const days = new Set(closed.map((t) => t.date)).size;
+  const sign = st.total > 0 ? '+$' : st.total < 0 ? '−$' : '$';
+  const n = Math.abs(st.total).toLocaleString('en-US', { minimumFractionDigits: Math.abs(st.total) >= 1000 ? 0 : 2, maximumFractionDigits: Math.abs(st.total) >= 1000 ? 0 : 2 });
+  const cell = (k, v, sub, c = '') => `<div class="c"><div class="k">${k}</div><div class="v ${c}">${v}<span class="s">${sub || ''}</span></div></div>`;
   const series = C.equitySeries(list);
+  const eqMode = acct && localStorage.getItem('curve') === 'equity';
+  let maxDD = 0, ddUsd = 0;
+  if (eqMode) { let peak = acct; for (const p of series) { const v = acct + p.value; peak = Math.max(peak, v); if ((peak - v) / peak > maxDD) { maxDD = (peak - v) / peak; ddUsd = peak - v; } } }
+  const bal = acct + st.total;
+  html(`
+    <section class="desk-hero">
+      <div class="row between"><div class="label">${PERIOD_LABEL[ui.period] || 'All time'} · ${eqMode ? 'account equity' : 'net P&amp;L'}</div>
+      ${acct ? `<div class="mini-seg" id="curve" role="tablist"><button class="${eqMode ? '' : 'on'}" data-c="pnl" role="tab" aria-selected="${!eqMode}">P&amp;L</button><button class="${eqMode ? 'on' : ''}" data-c="equity" role="tab" aria-selected="${!!eqMode}">Equity</button></div>` : ''}</div>
+      ${eqMode ? `<div class="big" style="color:var(--ink)"><span class="cur">$</span><span class="n">${Math.round(bal).toLocaleString('en-US')}</span></div>`
+        : `<div class="big ${cls(st.total)}" style="color:var(--ink)"><span class="cur">${sign}</span><span class="n">${n}</span></div>`}
+      <div class="sub-line">
+        ${acct ? `<span class="${cls(st.total)}" style="font-weight:500">${st.total >= 0 ? '▲' : '▼'} ${pctSigned(st.total / acct)}</span><span class="dot"></span>` : ''}
+        <span>${st.count} trade${st.count === 1 ? '' : 's'}</span><span class="dot"></span>
+        <span>fees ${money(-st.fees)}${st.simulatedFees ? ' (est.)' : ''}</span>
+      </div>
+      <div id="eq" class="chart"></div>
+      ${eqMode ? `<div class="dd-line"><span><i></i>Max drawdown <b>${pctSigned(-maxDD)}</b></span><span class="muted">${money(-ddUsd)} from the peak</span></div>` : ''}
+    </section>
+    <div class="card statgrid">
+      <div class="r">${cell('Win rate', pct(st.winRate), `${st.wins} W · ${st.losses} L`)}${cell('Avg R:R', st.avgR == null ? '–' : num(st.avgR, 2) + ' R', st.avgPlannedRR == null ? '' : 'planned 1 : ' + num(st.avgPlannedRR, 1))}</div>
+      <div class="r">${cell('Avg win', pctSigned(winRet), st.avgWin == null ? '' : money(st.avgWin), 'pos')}${cell('Avg loss', pctSigned(lossRet), st.avgLoss == null ? '' : money(st.avgLoss), 'neg')}</div>
+      <div class="r">${cell('Trades', st.count, days ? `${num(st.count / days, 1)} / day` : '')}${cell('Profit factor', st.profitFactor == null ? '–' : num(st.profitFactor, 2), st.avgPnl == null ? '' : 'exp. ' + money(st.avgPnl))}</div>
+    </div>
+    ${acct ? '' : '<p class="small muted" style="margin:-4px 4px 12px">Add your account size in <a href="#settings">Settings</a> to see your return in % and your equity curve.</p>'}`);
+  countUp(document.querySelector('.desk-hero .big .n'));
+  const eq = document.getElementById('eq');
+  document.getElementById('curve')?.addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    localStorage.setItem('curve', b.dataset.c); keepScroll = true; route();
+  });
   if (series.length) {
-    lineChart(document.getElementById('eq'), series.map((p, i) => ({ x: i + 1, y: p.value, label: p.time, trade: p.trade })), {
+    lineChart(eq, series.map((p, i) => ({ x: i + 1, y: eqMode ? acct + p.value : p.value, label: p.time, trade: p.trade })), {
+      minimal: true,
+      ...(eqMode ? { color: 'var(--ink)', zero: false, drawdown: true } : {}),
       xLabel: (p) => p.label.slice(5, 10),
-      tip: (p) => `<b>${money(p.y)}</b> cumulative<br>${esc(p.trade.symbol)} ${p.trade.side} · <span class="${cls(p.trade.pnl)}">${money(p.trade.pnl)}</span><br><span class="muted">${fmtDate(p.label)} · trade #${p.x}</span>`,
+      tip: (p) => `<b>${eqMode ? '$' + Math.round(p.y).toLocaleString('en-US') : money(p.y)}</b> ${eqMode ? 'balance' : 'cumulative'}<br>${esc(p.trade.symbol)} ${p.trade.side} · <span class="${cls(p.trade.pnl)}">${money(p.trade.pnl)}</span><br><span class="muted">${fmtDate(p.label)} · trade #${p.x}</span>`,
       onTap: (p) => (location.hash = '#trade/' + encodeURIComponent(p.trade.id)),
     });
-  } else document.getElementById('eq').innerHTML = '<div class="muted small">No closed trades in this period.</div>';
+  } else eq.innerHTML = '<div class="muted small" style="padding:8px 16px">No closed trades in this period.</div>';
+}
+
+// The pattern that made the most money in the period (at least 3 trades).
+function bestPattern() {
+  const list = filtered().filter((t) => !t.open);
+  const by = {};
+  for (const t of list) { const p = state.tags[t.id]?.pattern; if (p && p !== C.IMPULSE) (by[p] ||= []).push(t); }
+  const best = Object.entries(by).map(([p, ts]) => ({ p, st: C.summarize(ts, state.tags) })).filter((x) => x.st.count >= 3).sort((a, b) => b.st.total - a.st.total)[0];
+  if (!best) return;
+  html(`<a class="card best" href="#pb/${encodeURIComponent(best.p)}">
+    <svg class="star" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M12 3l2.6 5.6 6 .7-4.5 4.1 1.2 6L12 16.4 6.7 19.4l1.2-6L3.4 9.3l6-.7z"/></svg>
+    <div class="grow"><div class="small muted">Best pattern</div><div class="t">${esc(patternLabel(best.p))}</div></div>
+    <div style="text-align:right"><div class="t ${cls(best.st.total)}">${money(best.st.total)}</div><div class="small muted">${pct(best.st.winRate)} · ${best.st.count} trades</div></div>
+    <span class="chev">›</span></a>`);
+}
+
+// Community: the shared part of the app arrives in a later version.
+function community() {
+  setTitle('Community');
+  html(`<div class="card soon">
+    <div class="logo"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M3 13 L7 8 L10 10 L15 4" stroke="#14110B" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+    <h3>Learn from every trade</h3>
+    <p class="muted small">Coming soon: open journals from traders who share everything.</p>
+    <ul>
+      <li>Leaderboard by week, month and year, in % return</li>
+      <li>Trader profiles: stats, best patterns, playbook, every trade</li>
+      <li>Replay their trades, or trade them blind yourself</li>
+      <li>Floors: private spaces with your own leaderboard and chat</li>
+      <li>Copy a pattern into your playbook</li>
+    </ul></div>`);
 }
 function detailStats() {
   const st = C.summarize(filtered(), state.tags);
@@ -249,10 +341,10 @@ function detailStats() {
 
 function emptyState() {
   html(`<div class="empty-state">
-    <p style="font-size:40px;margin:0">📈</p>
+    <div class="empty-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 16l5-5 4 3 7-7"/><path d="M15 7h5v5"/></svg></div>
     <h3>No trades yet</h3>
     <p>Import your TradingView order history (CSV), or add a trade by hand.</p>
-    <p><a class="btn" href="#import">Import trades</a> <a class="btn secondary" href="#add">Add a trade</a></p>
+    <p><a class="btn primary" href="#import">Import trades</a> <a class="btn secondary" href="#add">Add a trade</a></p>
   </div>`);
 }
 
@@ -304,19 +396,26 @@ function calendar(embedded) {
   const greenDays = monthDays.filter(([, v]) => v.pnl > 0).length;
   const maxAbs = Math.max(1, ...monthDays.map(([, v]) => Math.abs(v.pnl)));
   const today = isoDate(new Date());
-  let cells = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => `<div class="dow">${d}</div>`).join('');
-  for (let i = 0; i < first.getDay(); i++) cells += '<div class="day empty"></div>';
+  // Weekends are hidden while they are empty, and come back as soon as a trade lands on one.
+  const weekend = monthDays.some(([d]) => [0, 6].includes(new Date(d + 'T12:00:00').getDay()));
+  const cols = weekend ? [0, 1, 2, 3, 4, 5, 6] : [1, 2, 3, 4, 5];
+  const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  let cells = cols.map((c) => `<div class="dow">${DOW[c]}</div>`).join('');
+  let started = false;
   for (let d = 1; d <= nDays; d++) {
+    const wd = new Date(y, m - 1, d).getDay();
+    if (!cols.includes(wd)) continue;
+    if (!started) { cells += '<div class="day empty"></div>'.repeat(cols.indexOf(wd)); started = true; }
     const iso = `${ui.calMonth}-${String(d).padStart(2, '0')}`;
     const v = days[iso];
     let style = '';
     if (v && v.pnl !== 0) {
-      const a = 12 + Math.round(38 * Math.min(1, Math.abs(v.pnl) / maxAbs));
-      style = `background:color-mix(in srgb, var(${v.pnl > 0 ? '--pos-fill' : '--neg-fill'}) ${a}%, var(--surface-2))`;
+      const a = 22 + Math.round(58 * Math.sqrt(Math.min(1, Math.abs(v.pnl) / maxAbs)));
+      style = `background:color-mix(in srgb, var(${v.pnl > 0 ? '--pos-fill' : '--neg-fill'}) ${a}%, transparent)`;
     }
-    const inner = `<span class="d">${d}</span>${v ? `<span class="p ${cls(v.pnl)}">${moneyShort(v.pnl)}</span><span class="n">${v.count} trade${v.count > 1 ? 's' : ''}</span>` : ''}`;
+    const inner = `<span class="d">${d}</span>${v ? `<span class="p">${moneyShort(v.pnl)}</span><span class="n">${v.count} trade${v.count > 1 ? 's' : ''}</span>` : ''}`;
     cells += v
-      ? `<a class="day${iso === today ? ' today' : ''}" style="${style}" href="#trades?day=${iso}" aria-label="${iso}: ${money(v.pnl)}, ${v.count} trades">${inner}</a>`
+      ? `<a class="day has${iso === today ? ' today' : ''}" style="${style}" href="#trades?day=${iso}" aria-label="${iso}: ${money(v.pnl)}, ${v.count} trades">${inner}</a>`
       : `<div class="day${iso === today ? ' today' : ''}">${inner}</div>`;
   }
   html(`<div class="card"><h2>Calendar</h2>
@@ -326,7 +425,7 @@ function calendar(embedded) {
       <span class="${cls(monthTotal)}" style="font-weight:700">${money(monthTotal)}</span> <span class="small muted">· ${monthDays.length} days traded · ${greenDays} green</span></div>
       <button class="secondary" id="next" aria-label="Next month">›</button>
     </div>
-    <div class="cal">${cells}</div>
+    <div class="cal" style="grid-template-columns:repeat(${cols.length}, 1fr)">${cells}</div>
     <div class="spacer"></div>
     <div class="legend"><span><i style="background:var(--pos-fill)"></i>Profit day</span><span><i style="background:var(--neg-fill)"></i>Loss day</span><span>Stronger color = bigger day</span></div>
   </div>`);
@@ -352,7 +451,7 @@ function patternOptions(selected, { includeEmpty = true } = {}) {
 }
 
 function tradeList(_, params) {
-  setTitle('Trades');
+  setTitle('Journal');
   if (!trades.length) return emptyState();
   let list = filtered();
   let heading = '';
@@ -369,8 +468,7 @@ function tradeList(_, params) {
   list = list.slice().reverse();
   const st = C.summarize(list, state.tags);
   html(`<div class="row" style="margin-bottom:10px">
-      <input id="q" placeholder="Search ticker" value="${esc(q)}" style="flex:1" autocapitalize="characters">
-      <a class="btn secondary" href="#add">＋</a>
+      <input id="q" class="search" placeholder="Search ticker" value="${esc(q)}" style="flex:1" autocapitalize="characters" type="search">
     </div>
     ${heading ? `<div class="row between" style="margin-bottom:8px"><b>${esc(heading)}</b><a href="#trades" class="small">Show all</a></div>` : ''}
     <div class="small muted" style="margin-bottom:8px">${list.length} trades · <span class="${cls(st.total)}">${money(st.total)}</span> · win rate ${pct(st.winRate)}</div>
@@ -381,13 +479,14 @@ function tradeList(_, params) {
 
 function tradeRow(t) {
   const tag = state.tags[t.id] || {};
-  return `<a class="item" href="#trade/${encodeURIComponent(t.id)}">
+  const ret = tradeReturn(t);
+  return `<a class="item trow" href="#trade/${encodeURIComponent(t.id)}">
     <div>
-      <div><span class="sym">${esc(t.symbol)}</span> <span class="badge">${t.side}</span> ${t.open ? '<span class="badge warn">open</span>' : ''}</div>
+      <div class="trow-h"><span class="sym">${esc(t.symbol)}</span><span class="side-tag ${t.side}">${t.side}</span>${t.open ? '<span class="badge warn">open</span>' : ''}</div>
       <div class="meta">${fmtDate(t.date)} · ${fmtTime(t.entryTime)} · ${t.qty} sh</div>
-      <div class="meta">${tag.pattern ? esc(patternLabel(tag.pattern)) : '<span class="badge warn">no pattern</span>'}</div>
+      <div class="meta pat ${tag.pattern ? '' : 'none'}">${tag.pattern ? esc(patternLabel(tag.pattern)) : 'No pattern yet'}</div>
     </div>
-    <div class="amt ${cls(t.pnl)}">${t.open ? '–' : money(t.pnl)}</div>
+    <div class="amt-col"><div class="amt ${cls(t.pnl)}">${t.open ? '–' : money(t.pnl)}</div>${t.open || ret == null ? '' : `<div class="meta">${pctSigned(ret)}</div>`}</div>
   </a>`;
 }
 
@@ -400,30 +499,28 @@ function tradeDetail(id) {
   const tag = state.tags[t.id] || {};
   const m = C.tradeMetrics(t, tag);
   const dur = t.exitTime ? Math.round((new Date(t.exitTime) - new Date(t.entryTime)) / 60000) : null;
+  const ret = tradeReturn(t);
+  const held = dur == null ? '–' : dur < 60 ? dur + ' min' : (dur / 60).toFixed(1) + ' h';
   html(`
-    <div class="card">
-      <div class="row between"><div><div class="small muted">${fmtDate(t.date)} · ${C.SOURCES[t.source] || t.source}</div>
-      <div class="hero ${cls(t.pnl)}">${t.open ? 'Open' : money(t.pnl)}</div></div>
-      <div style="text-align:right" class="small muted">${t.qty} shares<br>gross ${money(t.gross)}<br>fees ${money(-t.totalFees)}</div></div>
-      <div class="spacer"></div>
-      <div class="mini">
-        <div><div class="k">Entry</div><div class="v">${num(t.entryPrice, 4)}</div><div class="small muted">${fmtTime(t.entryTime)}</div></div>
-        <div><div class="k">Exit</div><div class="v">${t.exitPrice == null ? '–' : num(t.exitPrice, 4)}</div><div class="small muted">${fmtTime(t.exitTime)}</div></div>
-        <div><div class="k">Held</div><div class="v">${dur == null ? '–' : dur < 60 ? dur + ' min' : (dur / 60).toFixed(1) + ' h'}</div></div>
-        <div><div class="k">Planned R:R</div><div class="v">${m.plannedRR == null ? '–' : '1:' + num(m.plannedRR, 2)}</div></div>
-        <div><div class="k">Realized R</div><div class="v ${cls(m.realizedR)}">${m.realizedR == null ? '–' : num(m.realizedR, 2) + 'R'}</div></div>
-        <div><div class="k">Risk</div><div class="v">${m.risk == null ? '–' : money(m.risk, false)}</div></div>
+    <div class="t-head">
+      <div class="label">${fmtDate(t.date)} · ${esc(C.SOURCES[t.source] || t.source)}</div>
+      <div class="t-pnl ${cls(t.pnl)}">${t.open ? 'Open' : bigMoney(t.pnl)}</div>
+      <div class="sub-line"><span class="side-tag ${t.side}">${t.side}</span><span>${t.qty} sh</span><span class="dot"></span><span>${ret == null || t.open ? '' : `<b class="${cls(t.pnl)}">${pctSigned(ret)}</b> · `}held ${held}</span><span class="dot"></span><span>fees ${money(-t.totalFees)}</span></div>
+    </div>
+    <div class="card statgrid">
+      <div class="r"><div class="c"><div class="k">Entry · ${fmtTime(t.entryTime)}</div><div class="v">${num(t.entryPrice, 4)}</div></div><div class="c"><div class="k">Exit · ${fmtTime(t.exitTime)}</div><div class="v">${t.exitPrice == null ? '–' : num(t.exitPrice, 4)}</div></div></div>
+      <div class="r"><div class="c"><div class="k">Planned R:R</div><div class="v">${m.plannedRR == null ? '–' : '1:' + num(m.plannedRR, 2)}</div></div><div class="c"><div class="k">Realized R · risk</div><div class="v"><span class="${cls(m.realizedR)}">${m.realizedR == null ? '–' : num(m.realizedR, 2) + 'R'}</span>${m.risk == null ? '' : `<span class="s">${money(m.risk, false)}</span>`}</div></div></div>
+    </div>
+    <div class="bleed" id="chart-card"><div id="replay-slot"></div></div>
+    <div class="t-actions">
+      <a class="btn primary" href="#sim?symbol=${encodeURIComponent(t.symbol)}&date=${t.date}">Re-trade this day in the simulator</a>
+      <div class="row" style="gap:8px;flex-wrap:wrap">
+        <a class="btn secondary" href="#libadd?symbol=${encodeURIComponent(t.symbol)}&date=${t.date}&pattern=${encodeURIComponent(tag.pattern || '')}&exchange=${encodeURIComponent(t.exchange || '')}" aria-label="Add this chart to the library">Add to library</a>
+        <a class="btn secondary" href="${C.tradingViewUrl(t)}" target="_blank" rel="noopener">TradingView ↗</a>
       </div>
     </div>
-    <div class="card" id="chart-card">
-      <h2>Chart of the day · replay</h2>
-      <div id="replay-slot"></div>
-      <div class="spacer"></div>
-      <a class="btn secondary" href="${C.tradingViewUrl(t)}" target="_blank" rel="noopener">Open ${esc(t.symbol)} in TradingView</a>
-      <p class="small muted">To replay this day in TradingView instead: tap the Replay button (⏪), choose “Select date”, pick <b>${fmtDate(t.date)}</b>, then press play.</p>
-    </div>
+    <h4 class="label sec">Review</h4>
     <div class="card form">
-      <h2>Your plan</h2>
       <label>Pattern<select id="pattern">${patternOptions(tag.pattern)}</select></label>
       <div id="checks"></div>
       <div class="two">
@@ -443,14 +540,10 @@ function tradeDetail(id) {
       <div class="small muted" id="saved"></div>
     </div>
     <div class="card" id="costs"></div>
-    ${t.fills.length ? `<div class="card"><h2>Fills</h2><div class="table-wrap"><table>
+    ${t.fills.length ? `<details class="card fold"><summary>Fills <span class="muted small">${t.fills.length}</span></summary><div class="table-wrap"><table>
       <tr><th>Time</th><th>Side</th><th>Qty</th><th>Price</th><th>Fees</th></tr>
       ${t.fills.map((f) => `<tr><td>${fmtTime(f.time)}</td><td>${f.side}</td><td>${+f.qty.toFixed(4)}</td><td>${num(f.price, 4)}</td><td>${num(f.fees, 2)}</td></tr>`).join('')}
-    </table></div></div>` : ''}
-    <a class="btn" href="#sim?symbol=${encodeURIComponent(t.symbol)}&date=${t.date}">▶ Re-trade this day in the simulator</a>
-    <div class="spacer"></div>
-    <a class="btn secondary" href="#libadd?symbol=${encodeURIComponent(t.symbol)}&date=${t.date}&pattern=${encodeURIComponent(tag.pattern || '')}&exchange=${encodeURIComponent(t.exchange || '')}">＋ Add this chart to the library</a>
-    <div class="spacer"></div>
+    </table></div></details>` : ''}
     ${t.manual ? '<button class="danger" id="del">Delete this trade</button>' : ''}
   `);
   const savedEl = document.getElementById('saved');
@@ -513,7 +606,7 @@ function tradeDetail(id) {
     await save();
     location.hash = '#trades';
   };
-  mountReplay(document.getElementById('replay-slot'), t, new Proxy({}, { get: (_, k) => state.tags[t.id]?.[k] }), state.settings, save);
+  mountReplay(document.getElementById('replay-slot'), t, new Proxy({}, { get: (_, k) => state.tags[t.id]?.[k] }), state.settings, save, { bleed: true });
 }
 
 // ---------- More ----------
@@ -522,18 +615,22 @@ function more() {
   setTitle('Settings');
   const standalone = window.navigator.standalone || matchMedia('(display-mode: standalone)').matches;
   html(`
+    <h4 class="label sec">Account</h4>
     <div class="card form" id="syncstate"></div>
+    <div class="card form"><h2>Account size</h2><p class="small muted">Used to show your return in % on the Desk (and later on the leaderboard).</p>
+      <label>Account size ($)<input id="acct" inputmode="decimal" value="${esc(state.settings.accountSize || '')}" placeholder="e.g. 25000"></label></div>
+    <h4 class="label sec">Appearance</h4>
+    <div class="card row between"><b>Theme</b><div class="mini-seg" id="themeseg">${['system', 'dark', 'light'].map((m) => `<button data-t="${m}" class="${(localStorage.getItem('theme') || 'system') === m ? 'on' : ''}">${m[0].toUpperCase() + m.slice(1)}</button>`).join('')}</div></div>
+    <h4 class="label sec">Trades</h4>
     <div class="list">
       <a class="item" href="#import"><div><b>Import trades (CSV)</b><div class="meta">TradingView · paper or live account</div></div><span>›</span></a>
       <a class="item" href="#add"><div><b>Add a trade by hand</b></div><span>›</span></a>
     </div>
-    <div class="spacer"></div>
-    <div class="card">
-      <h2>Backup</h2>
-      <p class="small muted">Your trades are stored on this device${Sync.getUser() ? ' and in your cloud sync' : ''}. Save a backup file to iCloud Drive or Files now and then, and use it to move your journal to another device.</p>
-      <div class="row" style="flex-wrap:wrap"><button id="backup">Save backup</button><label class="btn secondary">Restore backup<input type="file" id="restore" accept=".json,application/json" hidden></label></div>
-      <div class="small muted" id="bmsg"></div>
-    </div>
+    <div class="card form" id="feecard"></div>
+    <div class="card form"><h2>Mistake tags</h2><p class="small muted">One per line. You tick them on a trade, and the Journal shows what each costs you.</p>
+      <textarea id="mist" rows="6">${esc(mistakesList().join('\n'))}</textarea><div class="small muted" id="mistmsg"></div></div>
+    <a class="card row between" href="#playbook" style="text-decoration:none;color:inherit;flex-wrap:nowrap;gap:12px"><span><b>Patterns</b><br><span class="small muted">Create, rename and delete your setups in the Playbook</span></span><span class="muted">›</span></a>
+    <h4 class="label sec">Charts</h4>
     <div class="card form" id="chartdata">
       <h2>Chart data (for the in-app replay chart)</h2>
       <p class="small muted">The chart of each trade day uses free 1–5 minute bars from Alpaca. Create a free account at <a href="https://alpaca.markets" target="_blank" rel="noopener">alpaca.markets</a>, open the Paper Trading dashboard, generate an API key, and paste the key ID and secret here. They stay on this device and are not included in backups.</p>
@@ -543,18 +640,28 @@ function more() {
       <div class="row" style="flex-wrap:wrap"><button id="savekeys" class="secondary">Save</button><button id="prefetch" class="secondary">Save charts for offline</button></div>
       <div class="small muted" id="kmsg"></div>
     </div>
-    <div class="card form" id="feecard"></div>
-    <a class="card row between" href="#playbook" style="text-decoration:none;color:inherit"><span><b>Patterns</b><br><span class="small muted">Create, rename and delete your setups in the Playbook</span></span><span class="muted">›</span></a>
-    <div class="card form"><h2>Mistake tags</h2><p class="small muted">One per line. You tick them on a trade, and the Journal shows what each costs you.</p>
-      <textarea id="mist" rows="6">${esc(mistakesList().join('\n'))}</textarea><div class="small muted" id="mistmsg"></div></div>
+    <h4 class="label sec">Your data</h4>
+    <div class="card">
+      <h2>Backup</h2>
+      <p class="small muted">Your trades are stored on this device${Sync.getUser() ? ' and in your cloud sync' : ''}. Save a backup file to iCloud Drive or Files now and then, and use it to move your journal to another device.</p>
+      <div class="row" style="flex-wrap:wrap"><button id="backup">Save backup</button><label class="btn secondary">Restore backup<input type="file" id="restore" accept=".json,application/json" hidden></label></div>
+      <div class="small muted" id="bmsg"></div>
+    </div>
     ${standalone ? '' : `<div class="card"><h2>Install on iPhone / iPad</h2><p class="small">In Safari, tap the Share button, then <b>Add to Home Screen</b>. The app then opens full screen and works without internet.</p></div>`}
     <div class="card">
       <h2>Data</h2>
       <p class="small muted">${Sync.getUser() ? 'Cloud sync is on, so this also deletes the data on your other devices. ' : ''}${state.fills.length} imported fills · ${state.manual.length} manual trades · ${trades.length} trades in total · ${state.library.length} library charts.</p>
       <button class="danger" id="wipe">Delete all data on this device</button>
     </div>
-    <p class="small muted" style="text-align:center">Trade Review · version 15 · works offline</p>
+    <p class="small muted" style="text-align:center">Trade Review · version 17 · works offline<br>Charts by <a href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView Lightweight Charts™</a></p>
   `);
+  document.getElementById('themeseg').onclick = (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.t === 'system') { localStorage.removeItem('theme'); delete document.documentElement.dataset.theme; }
+    else { localStorage.setItem('theme', b.dataset.t); document.documentElement.dataset.theme = b.dataset.t; }
+    paintThemeBtn(); keepScroll = true; route();
+  };
+  document.getElementById('acct').onchange = async (e) => { state.settings.accountSize = +String(e.target.value).replace(/[^0-9.]/g, '') || 0; await save(); };
   document.getElementById('backup').onclick = async () => {
     const data = { app: 'trade-review', version: 1, exported: new Date().toISOString(), state };
     const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
@@ -619,18 +726,19 @@ function more() {
 function importView() {
   setTitle('Import');
   html(`
+    <h4 class="label sec" style="margin-top:4px"><span class="step-n">1</span>Export from your platform</h4>
     <div class="card">
-      <h2>1. Export from your platform</h2>
       <details open><summary><b>TradingView (paper or live account)</b></summary><p class="small">On a computer, open the trading panel under the chart (Paper Trading or your connected broker), go to <b>Order History</b>, open the column settings and turn on all columns, then use the download icon (top-right of the table) and pick Order history.</p></details>
       <p class="small muted">Re-importing the same file is safe: fills already in the app are skipped.</p>
     </div>
+    <h4 class="label sec"><span class="step-n">2</span>Choose the file</h4>
     <div class="card form">
-      <h2>2. Choose the file</h2>
-      <input type="file" id="file" accept=".csv,.txt,text/csv">
+      <label class="drop"><input type="file" id="file" accept=".csv,.txt,text/csv"><span class="drop-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V4M7.5 8.5L12 4l4.5 4.5"/><path d="M5 14v4.5A1.5 1.5 0 006.5 20h11a1.5 1.5 0 001.5-1.5V14"/></svg></span><b id="drop-t">Choose a CSV file</b><span>Order history from TradingView</span></label>
       <div id="mapping"></div>
     </div>`);
   document.getElementById('file').onchange = async (e) => {
     const f = e.target.files[0]; if (!f) return;
+    document.getElementById('drop-t').textContent = f.name;
     const buf = new Uint8Array(await f.slice(0, 4).arrayBuffer());
     const box = document.getElementById('mapping');
     if (buf[0] === 0x50 && buf[1] === 0x4b) { box.innerHTML = `<p class="neg">This is an Excel (.xlsx) file. Open it in Numbers or Excel and export it as CSV, then choose the CSV here.</p>`; return; }
@@ -690,7 +798,7 @@ function addTrade() {
   setTitle('Add a trade');
   const now = new Date();
   const local = `${isoDate(now)}T09:30`;
-  html(`<div class="card form">
+  html(`<h4 class="label sec" style="margin-top:4px">Trade</h4><div class="card form">
     <div class="two">
       <label>Ticker<input id="sym" autocapitalize="characters" placeholder="ABCD"></label>
       <label>Direction<select id="side"><option value="short">Short</option><option value="long">Long</option></select></label>
@@ -708,13 +816,15 @@ function addTrade() {
       <label>Fees ($)<input id="fees" inputmode="decimal" value="0"></label>
     </div>
     <label>Account<select id="acct"><option value="paper">Paper</option><option value="live">Live</option></select></label>
+  </div>
+  <h4 class="label sec">Plan</h4><div class="card form">
     <label>Pattern<select id="pattern">${patternOptions('')}</select></label>
     <div class="two">
       <label>Stop price<input id="stop" inputmode="decimal"></label>
       <label>Target price<input id="target" inputmode="decimal"></label>
     </div>
     <label>Notes<textarea id="notes"></textarea></label>
-    <button id="save">Save trade</button>
+    <button id="save" class="primary">Save trade</button>
     <div id="err" class="neg small"></div>
   </div>`);
   document.getElementById('save').onclick = async () => {
@@ -776,7 +886,7 @@ async function renderSyncCard() {
     body += `<p class="small muted">Sign in with the same email and password on every device. The first time, tap “Create account”.</p>
       <label>Email<input id="em" type="email" autocomplete="username" autocapitalize="off"></label>
       <label>Password<input id="pw" type="password" autocomplete="current-password"></label>
-      <div class="row" style="flex-wrap:wrap"><button id="si">Sign in</button><button id="su" class="secondary">Create account</button><button id="rp" class="secondary">Forgot password</button></div>
+      <div class="row" style="flex-wrap:wrap"><button id="si" class="primary">Sign in</button><button id="su" class="secondary">Create account</button><button id="rp" class="secondary">Forgot password</button></div>
       ${Sync.builtInConfig() ? '' : '<button id="clrcfg" class="danger">Remove Firebase config</button>'}`;
   } else {
     body += `<p><b>${st === 'on' ? 'Synced' : st === 'syncing' ? 'Syncing…' : st === 'error' ? 'Sync problem' : st}</b> · signed in as ${esc(u.email)}</p>
@@ -860,24 +970,21 @@ function library(_, params) {
     for (const it of g.items) { const v = g.group + ' / ' + it; opts += `<option value="${esc(v)}" ${pat === v ? 'selected' : ''}>  › ${esc(it)} (${count(v)})</option>`; }
   }
   opts += `<option value="__none" ${pat === '__none' ? 'selected' : ''}>No pattern (${state.library.filter((e) => !e.pattern).length})</option>`;
-  html(`<div class="row" style="margin-bottom:8px;gap:6px">
-      <select id="lp" style="flex:1;min-width:0">${opts}</select>
-      <a class="btn" href="#libadd">＋ Add</a>
-    </div>
-    <div class="row" style="margin-bottom:10px;gap:6px">
-      <input id="lq" placeholder="Search ticker" value="${esc(q)}" autocapitalize="characters" style="flex:1;min-width:0">
-      <select id="lt"><option value="">Traded or not</option><option value="yes" ${tradedF === 'yes' ? 'selected' : ''}>I traded it</option><option value="no" ${tradedF === 'no' ? 'selected' : ''}>Not traded</option></select>
+  html(`<input id="lq" class="search" type="search" placeholder="Search ticker" value="${esc(q)}" autocapitalize="characters" style="width:100%;margin-bottom:10px">
+    <div class="row" style="margin-bottom:12px;gap:6px">
+      <select id="lp" class="pill-sel" style="flex:1;min-width:0">${opts}</select>
+      <select id="lt" class="pill-sel"><option value="">Traded or not</option><option value="yes" ${tradedF === 'yes' ? 'selected' : ''}>I traded it</option><option value="no" ${tradedF === 'no' ? 'selected' : ''}>Not traded</option></select>
     </div>
     ${state.library.length ? `<div class="small muted" style="margin-bottom:8px">${list.length} chart${list.length === 1 ? '' : 's'}</div>` : ''}
     <div class="list">${list.map((e) => {
       const tr = tradesOn(e.symbol, e.date);
       const pnl = tr.reduce((s, t) => s + (t.open ? 0 : t.pnl), 0);
-      return `<a class="item" href="#lib/${encodeURIComponent(e.id)}">
-        <div><div><span class="sym">${esc(e.symbol)}</span> ${tr.length ? '<span class="badge">traded</span>' : ''}</div>
+      return `<a class="item trow" href="#lib/${encodeURIComponent(e.id)}">
+        <div><div class="trow-h"><span class="sym">${esc(e.symbol)}</span>${tr.length ? '<span class="side-tag">traded</span>' : ''}</div>
         <div class="meta">${fmtDate(e.date)}</div>
-        <div class="meta">${e.pattern ? esc(patternLabel(e.pattern)) : '<span class="badge warn">no pattern</span>'}</div></div>
-        <div class="amt ${cls(pnl)}">${tr.length ? money(pnl) : '<span class="muted">›</span>'}</div></a>`;
-    }).join('') || `<div class="empty-state">${state.library.length ? 'No charts match these filters.' : 'Your library is empty.<br>Add a ticker, a date and a pattern to start building your workbook.'}</div>`}</div>`);
+        <div class="meta pat ${e.pattern ? '' : 'none'}">${e.pattern ? esc(patternLabel(e.pattern)) : 'No pattern yet'}</div></div>
+        <div class="amt-col"><div class="amt ${cls(pnl)}">${tr.length ? money(pnl) : '<span class="muted">›</span>'}</div></div></a>`;
+    }).join('') || `<div class="empty-state">${state.library.length ? 'No charts match these filters.' : '<h3>Your library is empty</h3><p>Add any ticker on any date, even one you never traded, to build your playbook.</p><a class="btn primary" href="#libadd">Add a chart</a>'}</div>`}</div>`);
   const go = () => {
     const p = new URLSearchParams();
     const v = (id) => document.getElementById(id).value.trim();
@@ -896,17 +1003,18 @@ function symbolSuggestions() {
 function libAdd(_, params) {
   setTitle('Add to library');
   const today = isoDate(new Date());
-  html(`<div class="card form">
+  html(`<h4 class="label sec" style="margin-top:4px">Chart</h4><div class="card form">
     <label>Ticker<div class="ac"><input id="ls" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Type a ticker or company name" value="${esc(params.get('symbol') || '')}"><div class="ac-list" id="aclist" hidden></div></div></label>
     <div class="small muted" id="lsinfo"></div>
     <label>Date<input id="ld" type="date" max="${today}" value="${esc(params.get('date') || '')}"></label>
   </div>
-  <div class="card" id="prevcard" hidden><h2 id="prevtitle">Chart of the day</h2><div id="replay-slot"></div></div>
+  <div id="prevcard" hidden><h4 class="label sec" id="prevtitle">Chart of the day</h4><div class="bleed"><div id="replay-slot"></div></div></div>
+  <h4 class="label sec">Pattern</h4>
   <div class="card form">
     <label>Pattern<select id="lpat">${patternOptions(params.get('pattern') || focusPattern())}</select></label>
     ${state.settings.patterns.length ? '' : '<div class="note">Create your patterns first in the <a href="#playbook">Playbook</a>.</div>'}
     <label>Notes<textarea id="ln" placeholder="What makes this a textbook example? Key levels, volume, catalyst…"></textarea></label>
-    <button id="lsave">Save to library</button>
+    <button id="lsave" class="primary">Save to library</button>
     <div class="neg small" id="lerr"></div>
   </div>`);
   const si = document.getElementById('ls');
@@ -925,7 +1033,7 @@ function libAdd(_, params) {
     document.getElementById('prevtitle').textContent = `${symbol} · ${fmtDate(date)}`;
     const slot = document.getElementById('replay-slot');
     slot.innerHTML = '';
-    mountReplay(slot, libAsTrade({ id: 'preview', symbol, date, exchange }), {}, state.settings, save);
+    mountReplay(slot, libAsTrade({ id: 'preview', symbol, date, exchange }), {}, state.settings, save, { bleed: true });
   };
   di.addEventListener('change', preview);
   si.addEventListener('change', () => setTimeout(preview, 150));
@@ -1014,30 +1122,30 @@ function loadAssets() {
 function libDetail(id) {
   const e = state.library.find((x) => x.id === id);
   if (!e) { setTitle('Library'); html('<div class="empty-state">Chart not found.</div>'); return; }
-  setTitle(e.symbol);
+  setTitle('Library');
   const tr = tradesOn(e.symbol, e.date);
   const fake = libAsTrade(e);
   html(`
-    <div class="card">
-      <div class="small muted">${fmtDate(e.date)}</div>
-      <h3 style="margin:2px 0 0">${esc(e.symbol)} ${e.pattern ? `<span class="badge">${esc(patternLabel(e.pattern))}</span>` : ''}</h3>
-      ${tr.length ? `<div class="spacer"></div><div class="small">You traded it that day:</div><div class="list" style="margin-top:6px">${tr.map(tradeRow).join('')}</div>` : '<div class="small muted">Not traded.</div>'}
+    <div class="t-head">
+      <div class="label">${fmtDate(e.date)} · Library</div>
+      <div class="pb-name" style="margin:8px 0 6px">${esc(e.symbol)}</div>
+      <div class="pb-meta">${e.pattern ? `<a class="pat-link" href="#pb/${encodeURIComponent(e.pattern)}">${esc(patternLabel(e.pattern))}</a>` : '<span>No pattern yet</span>'}<span>${tr.length ? `Traded · <b class="${cls(tr.reduce((s2, t) => s2 + (t.open ? 0 : t.pnl), 0))}">${money(tr.reduce((s2, t) => s2 + (t.open ? 0 : t.pnl), 0))}</b>` : 'Not traded'}</span></div>
     </div>
-    <div class="card" id="chart-card">
-      <h2>Chart of the day · replay</h2>
-      <div id="replay-slot"></div>
-      <div class="spacer"></div>
-      <div class="row" style="flex-wrap:wrap"><a class="btn" href="#sim/${encodeURIComponent(e.id)}">▶ Simulate this day</a><a class="btn secondary" href="${C.tradingViewUrl(fake)}" target="_blank" rel="noopener">Open in TradingView</a></div>
-      ${simHistory((x) => x.libId === e.id)}
+    <div class="bleed" id="chart-card"><div id="replay-slot"></div></div>
+    <div class="t-actions">
+      <a class="btn primary" href="#sim/${encodeURIComponent(e.id)}">Simulate this day</a>
+      <a class="btn secondary" href="${C.tradingViewUrl(fake)}" target="_blank" rel="noopener">TradingView ↗</a>
     </div>
+    ${simHistory((x) => x.libId === e.id) ? `<div class="card">${simHistory((x) => x.libId === e.id)}</div>` : ''}
+    ${tr.length ? `<h4 class="label sec">Your trades that day</h4><div class="list">${tr.map(tradeRow).join('')}</div>` : ''}
+    <h4 class="label sec">Classification</h4>
     <div class="card form">
-      <h2>Classification</h2>
       <label>Pattern<select id="lpat">${patternOptions(e.pattern)}</select></label>
       <label>Date<input id="ld" type="date" value="${esc(e.date)}"></label>
-      <label>Notes<textarea id="ln">${esc(e.notes || '')}</textarea></label>
+      <label>Notes<textarea id="ln" placeholder="What makes this a textbook example?">${esc(e.notes || '')}</textarea></label>
       <div class="small muted" id="lsaved"></div>
     </div>
-    <button class="danger" id="ldel">Remove from library</button>`);
+    <div class="pb-manage"><button class="link-btn neg" id="ldel">Remove from library</button></div>`);
   const persist = async () => {
     const newDate = document.getElementById('ld').value || e.date;
     const reload = newDate !== e.date;
@@ -1052,7 +1160,7 @@ function libDetail(id) {
     await save();
     location.hash = '#playbook';
   };
-  mountReplay(document.getElementById('replay-slot'), tr.length === 1 ? tr[0] : fake, tr.length === 1 ? new Proxy({}, { get: (_, k) => state.tags[tr[0].id]?.[k] }) : {}, state.settings, save);
+  mountReplay(document.getElementById('replay-slot'), tr.length === 1 ? tr[0] : fake, tr.length === 1 ? new Proxy({}, { get: (_, k) => state.tags[tr[0].id]?.[k] }) : {}, state.settings, save, { bleed: true });
 }
 
 // ---------- Fees ----------
@@ -1126,18 +1234,22 @@ function planStatus(t) {
   return allChecked && !(tag.mistakes || []).length ? 'followed' : 'broken';
 }
 
+function spark(trs) {
+  const pts = []; let c = 0;
+  trs.filter((t) => !t.open).sort((a, b) => (a.exitTime || a.entryTime || '').localeCompare(b.exitTime || b.entryTime || '')).forEach((t) => pts.push((c += t.pnl)));
+  if (pts.length < 2) return '';
+  const W = 96, H = 30, lo = Math.min(0, ...pts), hi = Math.max(0, ...pts), r = hi - lo || 1;
+  const d = pts.map((v, i) => `${i ? 'L' : 'M'}${((i / (pts.length - 1)) * W).toFixed(1)},${(H - 2 - ((v - lo) / r) * (H - 4)).toFixed(1)}`).join('');
+  const col = c >= 0 ? 'var(--pos)' : 'var(--neg)';
+  return `<svg class="spark" viewBox="0 0 ${W} ${H}" aria-hidden="true"><line x1="0" x2="${W}" y1="${(H - 2 - ((0 - lo) / r) * (H - 4)).toFixed(1)}" y2="${(H - 2 - ((0 - lo) / r) * (H - 4)).toFixed(1)}" stroke="var(--axis)" stroke-dasharray="2 3"/><path d="${d}" fill="none" stroke="${col}" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/></svg>`;
+}
+
 function playbook() {
   setTitle('Playbook');
   const list = filtered();
   const P = state.settings.patterns;
   const libCount = (key, grp) => state.library.filter((e) => matchesPattern(e.pattern, key, grp)).length;
-  const tr = state.settings.train || {};
-  html(`<div class="grid" style="grid-template-columns:1fr 1fr">
-      <a class="stat tile-link" href="#train"><div class="k">Train your eye</div><div class="v" style="font-size:18px">▶ Start a quiz</div><div class="s">${tr.n ? `${Math.round((tr.ok / tr.n) * 100)}% right over ${tr.n} charts` : 'Guess the pattern on your library charts'}</div></a>
-      <a class="stat tile-link" href="#sim"><div class="k">Simulator</div><div class="v" style="font-size:18px">▶ Trade a chart</div><div class="s">${state.sims.length ? `${state.sims.length} sessions · ${money(state.sims.reduce((a, x) => a + x.pnl, 0))}` : 'Random library chart, blind'}</div></a>
-      <a class="stat tile-link" href="#library"><div class="k">Library</div><div class="v" style="font-size:18px">${state.library.length} chart${state.library.length === 1 ? '' : 's'}</div><div class="s">All your examples ›</div></a>
-    </div><div class="spacer"></div>`);
-  const newForm = `<div class="card form"><h2>New pattern</h2><div class="row"><input id="np" placeholder="Name your setup" style="flex:1"><button id="npadd">Create</button></div><div class="small neg" id="npmsg"></div></div>`;
+  const newForm = `<div class="card form"><h3 style="margin:0 0 10px">New pattern</h3><div class="row"><input id="np" placeholder="Name your setup" style="flex:1"><button class="primary" id="npadd">Create</button></div><div class="small neg" id="npmsg"></div></div>`;
   const bindNew = () => {
     const btn = document.getElementById('npadd');
     btn.onclick = async () => {
@@ -1150,35 +1262,51 @@ function playbook() {
     };
   };
   if (!P.length) {
-    html(`<div class="card empty-state" style="padding:24px"><h3>Build your playbook</h3><p>Create the setups you trade, write your rules for each one, collect chart examples, then train on them.</p></div>${newForm}`);
+    html(`<div class="card empty-state" style="padding:24px"><div class="empty-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4h9l3 3v13H6z"/><path d="M9 11h6M9 15h4"/></svg></div><h3>Build your playbook</h3><p>Create the setups you trade, write your rules for each one and collect chart examples.</p></div>${newForm}`);
     bindNew();
     return;
   }
-  const row = (key, name, grp, sub) => {
-    const st = C.summarize(list.filter((t) => matchesPattern(state.tags[t.id]?.pattern, key, grp)), state.tags);
-    const ex = libCount(key, grp);
-    const hasRules = (pbRules(key).criteria || []).length;
-    return `<a class="item" href="#pb/${encodeURIComponent(key)}" style="${sub ? 'padding-left:28px' : ''}">
-      <div><div class="${sub ? '' : 'sym'}">${key === focusPattern() ? '<span class="focus-tag">Focus</span> ' : ''}${esc(name)}</div>
-      <div class="meta">${st.count} trades · win ${pct(st.winRate)} · ${st.avgR == null ? '' : num(st.avgR, 2) + 'R · '}${ex} example${ex === 1 ? '' : 's'}${hasRules ? '' : ' · <span class="badge warn">no rules yet</span>'}</div>
-      <div style="margin-top:4px"><span class="edge ${G.edgeLabel(st).cls}">${G.edgeLabel(st).text}</span></div></div>
-      <div class="amt ${cls(st.total)}">${st.count ? money(st.total) : '<span class="muted">›</span>'}</div></a>`;
-  };
-  const imp = C.summarize(list.filter((t) => state.tags[t.id]?.pattern === C.IMPULSE), state.tags);
   const fp = focusPattern();
   const ordered = fp ? [...P.filter((g) => g.group === fp), ...P.filter((g) => g.group !== fp)] : P;
-  if (!fp && P.length) html(`<div class="note">Pick one <b>focus pattern</b>: open it and tap “Make it my focus”. Challenges, the quiz and the simulator then centre on it, so you master one setup before adding another.</div><div class="spacer"></div>`);
-  html(`<div class="list">${ordered.map((g) => row(g.group, g.group, true, false) + g.items.map((it) => row(g.group + ' / ' + it, it, false, true)).join('')).join('')}
-      ${imp.count ? `<a class="item" href="#pb/${C.IMPULSE}"><div><div class="sym">⚡ Off-plan / impulse</div><div class="meta">${imp.count} trades · win ${pct(imp.winRate)} · not a setup: what impulse costs you</div></div><div class="amt ${cls(imp.total)}">${money(imp.total)}</div></a>` : ''}
-    </div>
-    <p class="small muted">Tap a pattern to write its rules, rename it, see its stats, examples and trades.</p>${newForm}`);
+  const card = (g) => {
+    const key = g.group;
+    const trs = list.filter((t) => matchesPattern(state.tags[t.id]?.pattern, key, true));
+    const st = C.summarize(trs, state.tags);
+    const hasRules = (pbRules(key).criteria || []).length;
+    const edge = G.edgeLabel(st);
+    const subs = g.items.map((it) => {
+      const k = key + ' / ' + it;
+      const s2 = C.summarize(list.filter((t) => matchesPattern(state.tags[t.id]?.pattern, k, false)), state.tags);
+      return `<a class="psub" href="#pb/${encodeURIComponent(k)}"><span>${esc(it)}</span><span class="muted">${s2.count} · ${pct(s2.winRate)}</span><span class="${cls(s2.total)}">${s2.count ? money(s2.total) : '–'}</span></a>`;
+    }).join('');
+    return `<div class="card pcard${key === fp ? ' focus' : ''}">
+      <a class="pc-top" href="#pb/${encodeURIComponent(key)}">
+        <div><div class="pc-name">${key === fp ? '<span class="focus-tag">Focus</span>' : ''}${esc(key)}</div>
+        <div class="pc-meta"><span class="edge ${edge.cls}">${edge.text}</span>${hasRules ? '' : '<span>· No rules yet</span>'}</div></div>
+        ${spark(trs) || '<span class="chev">›</span>'}
+      </a>
+      <div class="pc-stats">
+        <div><div class="k">Trades</div><div class="v">${st.count}</div></div>
+        <div><div class="k">Win rate</div><div class="v">${pct(st.winRate)}</div></div>
+        <div><div class="k">Avg R</div><div class="v">${st.avgR == null ? '–' : num(st.avgR, 2)}</div></div>
+        <div><div class="k">P&amp;L</div><div class="v ${cls(st.total)}">${st.count ? moneyShort(st.total) : '–'}</div></div>
+      </div>
+      ${subs ? `<div class="pc-subs">${subs}</div>` : ''}
+    </div>`;
+  };
+  const imp = C.summarize(list.filter((t) => state.tags[t.id]?.pattern === C.IMPULSE), state.tags);
+  html(`<a class="card lib-link" href="#library"><div><div class="k">Library</div><b>${state.library.length} chart${state.library.length === 1 ? '' : 's'}</b> <span class="muted small">· your examples, ready to replay</span></div><span class="chev">›</span></a>
+    ${fp ? '' : '<p class="small muted" style="margin:4px 4px 12px">Tip: open a pattern and tap “Make it my focus” to master one setup at a time.</p>'}
+    ${ordered.map(card).join('')}
+    ${imp.count ? `<a class="card lib-link" href="#pb/${C.IMPULSE}"><div><div class="k">Off-plan / impulse</div><b class="${cls(imp.total)}">${money(imp.total)}</b> <span class="muted small">· ${imp.count} trades · win ${pct(imp.winRate)}</span></div><span class="chev">›</span></a>` : ''}
+    ${newForm}`);
   bindNew();
 }
 
 function pbDetail(key) {
   const g = state.settings.patterns.find((x) => x.group === key || key.startsWith(x.group + ' / '));
   const isGroup = !!g && g.group === key;
-  setTitle(patternLabel(key).split(' › ').pop());
+  setTitle('Pattern');
   const list = filtered().filter((t) => matchesPattern(state.tags[t.id]?.pattern, key, isGroup));
   const st = C.summarize(list, state.tags);
   const rules = pbRules(key);
@@ -1188,37 +1316,40 @@ function pbDetail(key) {
   const sf = C.summarize(followed, state.tags), sb = C.summarize(broken, state.tags);
   const ex = state.library.filter((e) => matchesPattern(e.pattern, key, isGroup)).sort((a, b) => (a.date < b.date ? 1 : -1));
   const impulse = key === C.IMPULSE;
+  const isFocus = key === focusPattern();
+  const exCard = (e) => `<a class="ex-card" href="#lib/${encodeURIComponent(e.id)}"><div class="ex-sym">${esc(e.symbol)}</div><div class="ex-date">${fmtDate(e.date)}</div>${e.pattern !== key ? `<div class="ex-sub">${esc(patternLabel(e.pattern))}</div>` : ''}${e.notes ? `<div class="ex-note">${esc(e.notes)}</div>` : ''}</a>`;
+  const cellP = (k, v, sub, c = '') => `<div class="c"><div class="k">${k}</div><div class="v ${c}">${v}<span class="s">${sub || ''}</span></div></div>`;
   html(`
-    ${!isGroup && !impulse ? `<div class="small muted" style="margin-bottom:8px"><a href="#pb/${encodeURIComponent(C.patternGroup(key))}">‹ ${esc(C.patternGroup(key))}</a></div>` : ''}
-    ${impulse ? '<div class="note">Trades that match none of your setups. They always count as “plan not respected”. The goal is to bring this number to zero.</div><div class="spacer"></div>' : ''}
-    <div class="card"><div class="row between"><h2 style="margin:0">Your results</h2>${impulse ? '' : `<span class="edge ${G.edgeLabel(st).cls}">${G.edgeLabel(st).text}</span>`}</div><div class="spacer"></div>${miniStats(st)}
-      ${followed.length || broken.length ? `<div class="sub"><div class="mini" style="grid-template-columns:1fr 1fr">
-        <div><div class="k">Plan followed (${followed.length})</div><div class="v ${cls(sf.avgPnl)}">${money(sf.avgPnl)} <span class="small muted">avg · win ${pct(sf.winRate)}</span></div></div>
-        <div><div class="k">Plan broken (${broken.length})</div><div class="v ${cls(sb.avgPnl)}">${money(sb.avgPnl)} <span class="small muted">avg · win ${pct(sb.winRate)}</span></div></div>
-      </div></div>` : ''}
+    <div class="pb-head">
+      ${!isGroup && !impulse ? `<a class="label" href="#pb/${encodeURIComponent(C.patternGroup(key))}">‹ ${esc(C.patternGroup(key))}</a>` : `<a class="label" href="#playbook">‹ Playbook</a>`}
+      <h2 class="pb-name">${impulse ? 'Off-plan / impulse' : esc(patternLabel(key).split(' › ').pop())}</h2>
+      <div class="pb-meta">${impulse ? '<span>Trades that match none of your setups. They always count as “plan not respected”.</span>' : `<span class="edge ${G.edgeLabel(st).cls}">${G.edgeLabel(st).text}</span><span>${ex.length} example${ex.length === 1 ? '' : 's'}</span>`}
+      ${g ? `<button class="focus-btn${isFocus ? ' on' : ''}" id="pfocus" aria-pressed="${isFocus}">${isFocus ? '★ Focus' : '☆ Make it my focus'}</button>` : ''}</div>
     </div>
-    ${impulse ? '<div style="display:none">' : ''}<div class="card form">
-      <h2>Rules</h2>
+    ${impulse ? '' : `<div class="sec-h"><h4 class="label">Examples</h4>${ex.length ? `<a class="small" href="#sim?pattern=${encodeURIComponent(key)}">Simulate one ›</a>` : ''}</div>
+    <div class="ex-row">
+      <a class="ex-card add" href="#libadd?pattern=${encodeURIComponent(key)}"><span class="plus">+</span><b>Add a chart</b><span>Any ticker, any date. No trade needed.</span></a>
+      ${ex.slice(0, 30).map(exCard).join('')}
+    </div>
+    ${ex.length ? '' : '<p class="small muted" style="margin:8px 4px 0">Build the pattern before you trade it: collect the days where it played out, then replay and simulate them.</p>'}
+    <h4 class="label sec">Rules</h4>
+    <div class="card form">
       ${inherited.length ? `<div class="small muted">From ${esc(C.patternGroup(key))}: ${inherited.map(esc).join(' · ')}</div>` : ''}
-      <label>Entry criteria (one per line, becomes the checklist on your trades)<textarea id="r-crit" rows="5" placeholder="One criterion per line, e.g.\nCatalyst / news\nRelative volume above average\nPrice below VWAP">${esc((rules.criteria || []).join('\n'))}</textarea></label>
+      <label>Entry criteria<span class="hint">One per line. Becomes the checklist on your trades.</span><textarea id="r-crit" rows="5" placeholder="Catalyst / news&#10;Relative volume above average&#10;Price below VWAP">${esc((rules.criteria || []).join('\n'))}</textarea></label>
       <label>Entry trigger<input id="r-entry" value="${esc(rules.entry || '')}" placeholder="What exactly makes you enter"></label>
       <div class="two"><label>Stop<input id="r-stop" value="${esc(rules.stop || '')}" placeholder="Where you're wrong"></label><label>Target<input id="r-target" value="${esc(rules.target || '')}" placeholder="Where you take profit"></label></div>
       <label>Notes<textarea id="r-notes" placeholder="Context, things to avoid, best time of day…">${esc(rules.notes || '')}</textarea></label>
       <div class="small muted" id="r-saved"></div>
-    </div>
-    ${g ? `<div class="card form"><h2>Manage</h2>
-      <div class="row"><button class="${key === focusPattern() ? 'secondary' : ''}" id="pfocus">${key === focusPattern() ? '★ Focus pattern · remove' : '☆ Make it my focus'}</button></div>
-      <div class="small muted">One focus at a time: weekly challenges, the quiz and the simulator use it first.</div>
-      <div class="row"><button class="secondary" id="pren">Rename</button><button class="danger" id="pdel">Delete</button></div>
-      <div class="small neg" id="pmsg"></div></div>` : ''}
-    ${impulse ? '</div>' : ''}
-    <div class="card"><div class="row between"><h2 style="margin:0">Examples (${ex.length})</h2><a class="btn secondary" href="#libadd?pattern=${encodeURIComponent(key)}">＋ Add</a></div>
-      <div class="spacer"></div>
-      <div class="list">${ex.slice(0, 30).map((e) => `<a class="item" href="#lib/${encodeURIComponent(e.id)}"><div><span class="sym">${esc(e.symbol)}</span><div class="meta">${fmtDate(e.date)}${e.pattern !== key ? ' · ' + esc(patternLabel(e.pattern)) : ''}</div></div><span class="muted">›</span></a>`).join('') || '<div class="item muted">No examples yet.</div>'}</div>
-      ${ex.length ? `<div class="spacer"></div><div class="row" style="flex-wrap:wrap"><a class="btn" href="#sim?pattern=${encodeURIComponent(key)}">▶ Simulate a random example</a><a class="btn secondary" href="#train?pattern=${encodeURIComponent(key)}">Quiz on this pattern</a></div>` : ''}
-      ${simHistory((x) => matchesPattern(x.pattern, key, isGroup))}
-    </div>
-    <div class="card"><h2>Trades (${list.length})</h2><div class="list">${list.slice().reverse().slice(0, 50).map(tradeRow).join('') || '<div class="item muted">No trades with this pattern in this period.</div>'}</div></div>`);
+    </div>`}
+    <h4 class="label sec">Your results</h4>
+    ${st.count ? `<div class="card statgrid">
+      <div class="r">${cellP('Trades', st.count)}${cellP('Win rate', pct(st.winRate), `${st.wins} W · ${st.losses} L`)}</div>
+      <div class="r">${cellP('Net P&amp;L', money(st.total), '', cls(st.total))}${cellP('Avg R', st.avgR == null ? '–' : num(st.avgR, 2) + ' R', st.avgPnl == null ? '' : 'exp. ' + money(st.avgPnl))}</div>
+      ${followed.length || broken.length ? `<div class="r">${cellP(`Plan followed · ${followed.length}`, money(sf.avgPnl), 'avg · win ' + pct(sf.winRate), cls(sf.avgPnl))}${cellP(`Plan broken · ${broken.length}`, money(sb.avgPnl), 'avg · win ' + pct(sb.winRate), cls(sb.avgPnl))}</div>` : ''}
+    </div>` : '<div class="card small muted">No trades with this pattern in this period yet. Your stats appear here once you trade it.</div>'}
+    ${simHistory((x) => matchesPattern(x.pattern, key, isGroup)) ? `<div class="card">${simHistory((x) => matchesPattern(x.pattern, key, isGroup))}</div>` : ''}
+    ${list.length ? `<h4 class="label sec">Trades · ${list.length}</h4><div class="list">${list.slice().reverse().slice(0, 50).map(tradeRow).join('')}</div>` : ''}
+    ${g ? `<div class="pb-manage"><button class="link-btn" id="pren">Rename</button><span class="dot"></span><button class="link-btn neg" id="pdel">Delete pattern</button></div><div class="small neg" id="pmsg" style="text-align:center"></div>` : ''}`);
   const persist = async () => {
     const pb = (state.settings.playbook ||= {});
     pb[key] = {
@@ -1230,7 +1361,7 @@ function pbDetail(key) {
     await save();
     const rs = document.getElementById('r-saved'); if (rs) rs.textContent = 'Saved';
   };
-  ['r-crit', 'r-entry', 'r-stop', 'r-target', 'r-notes'].forEach((id) => document.getElementById(id).addEventListener('change', persist));
+  ['r-crit', 'r-entry', 'r-stop', 'r-target', 'r-notes'].forEach((id) => document.getElementById(id)?.addEventListener('change', persist));
   if (!g) return;
   const msg = (t) => (document.getElementById('pmsg').textContent = t);
   document.getElementById('pfocus').onclick = async () => { state.settings.focus = key === focusPattern() ? '' : key; await save(); view.innerHTML = ''; pbDetail(key); };
@@ -1277,53 +1408,16 @@ function leafPatterns() {
   return out;
 }
 
-function train(_, params) {
-  setTitle('Train your eye');
-  const scope = params.get('pattern') || '';
-  const pool = state.library.filter((e) => e.pattern && (!scope || matchesPattern(e.pattern, scope, !scope.includes(' / '))));
-  const tr = (state.settings.train ||= { n: 0, ok: 0, by: {} });
-  if (pool.length < 1) {
-    html(`<div class="card empty-state" style="padding:24px"><h3>Add examples first</h3><p>The quiz picks charts from your library. Add a few tagged charts and come back.</p><a class="btn" href="#libadd">＋ Add a chart</a></div>`);
-    return;
-  }
-  // Avoid repeating the last few charts.
-  ui.recent = ui.recent || [];
-  const fresh = pool.filter((e) => !ui.recent.includes(e.id));
-  // Spaced repetition: charts you missed come back more often.
-  const cand = fresh.length ? fresh : pool;
-  const w = cand.map((x) => 1 + 2 * ((tr.miss || {})[x.id] || 0));
-  let r = Math.random() * w.reduce((a, b) => a + b, 0), k = 0;
-  while (k < cand.length - 1 && (r -= w[k]) > 0) k++;
-  const e = cand[k];
-  ui.recent = [e.id, ...ui.recent].slice(0, Math.min(5, pool.length - 1));
-  // Answer choices: the leaf patterns in play (the group itself if the example is tagged at group level).
-  let choices = leafPatterns();
-  if (scope) choices = choices.filter((c) => matchesPattern(c, scope, !scope.includes(' / ')));
-  if (!choices.includes(e.pattern)) choices.push(e.pattern);
-  html(`<div class="row between small muted" style="margin-bottom:8px"><span>${scope ? esc(patternLabel(scope)) + ' · ' : ''}${pool.length} charts in the pool</span><span>Score ${tr.ok}/${tr.n}</span></div>
-    <div class="card"><h2>Mystery chart · replay it, then name the pattern</h2><div id="replay-slot"></div></div>
-    <div class="card"><h2>Which pattern is it?</h2><div class="chips big" id="ans">${choices.map((c) => `<button type="button" class="chip" data-v="${esc(c)}">${esc(patternLabel(c))}</button>`).join('')}</div><div id="reveal"></div></div>`);
-  mountReplay(document.getElementById('replay-slot'), { ...libAsTrade(e), hideInfo: true }, {}, state.settings, save);
-  document.getElementById('ans').onclick = async (ev) => {
-    const b = ev.target.closest('.chip'); if (!b || document.getElementById('ans').dataset.done) return;
-    document.getElementById('ans').dataset.done = '1';
-    const ok = b.dataset.v === e.pattern;
-    tr.n++; if (ok) tr.ok++;
-    const by = (tr.by[e.pattern] ||= { n: 0, ok: 0 }); by.n++; if (ok) by.ok++;
-    const miss = (tr.miss ||= {}); miss[e.id] = Math.max(0, (miss[e.id] || 0) + (ok ? -1 : 2));
-    G.logActivity(state.settings, 'quiz'); if (ok) G.logActivity(state.settings, 'quizOk');
-    await save();
-    document.querySelectorAll('#ans .chip').forEach((c) => { if (c.dataset.v === e.pattern) c.classList.add('on'); else if (c === b) c.classList.add('bad', 'on'); });
-    document.getElementById('reveal').innerHTML = `<div class="spacer"></div>
-      <div class="note"><b class="${ok ? 'pos' : 'neg'}">${ok ? 'Correct' : 'Not quite'}</b> · ${esc(e.symbol)} · ${fmtDate(e.date)}<br>${esc(patternLabel(e.pattern))}${e.notes ? `<br><span class="small">${esc(e.notes)}</span>` : ''}</div>
-      <div class="spacer"></div>
-      <div class="row"><button id="next">Next chart</button><a class="btn secondary" href="#lib/${encodeURIComponent(e.id)}">Open this chart</a></div>
-      <p class="small muted">Accuracy by pattern: ${Object.entries(tr.by).map(([p, v]) => `${esc(patternLabel(p))} ${Math.round((v.ok / v.n) * 100)}% (${v.n})`).join(' · ')}</p>`;
-    document.getElementById('next').onclick = () => route();
-  };
+function replayHub() {
+  setTitle('Replay');
+  const recent = filtered().slice().sort((a, b) => (b.entryTime || '').localeCompare(a.entryTime || '')).slice(0, 5);
+  html(`<div class="grid" style="grid-template-columns:1fr 1fr">
+      <a class="stat tile-link" href="#sim"><div class="k">Simulator</div><div class="v" style="font-size:18px">Trade it blind</div><div class="s">${state.sims.length ? `${state.sims.length} sessions · ${money(state.sims.reduce((a, x) => a + x.pnl, 0))}` : 'A random day from your library'}</div></a>
+      <a class="stat tile-link" href="#library"><div class="k">Library</div><div class="v" style="font-size:18px">${state.library.length} chart${state.library.length === 1 ? '' : 's'}</div><div class="s">Examples to replay and simulate</div></a>
+    </div>
+    <h4 class="label" style="margin:22px 4px 10px">Replay a recent trade</h4>
+    ${recent.length ? `<div class="list">${recent.map(tradeRow).join('')}</div><p class="small muted" style="margin:10px 4px">Open a trade to replay its day bar by bar, add indicators and draw your R/R, or re-trade it in the simulator.</p>` : '<div class="card small muted">Import trades to replay them here.</div>'}`);
 }
-
-// ---------- Insights (Journal) ----------
 
 function insights() {
   const list = filtered().filter((t) => !t.open);
@@ -1358,23 +1452,45 @@ function insights() {
 
 // ---------- Quick add (+) ----------
 
-(function quickAdd() {
-  const fab = document.createElement('button');
-  fab.className = 'fab'; fab.setAttribute('aria-label', 'Add'); fab.textContent = '+';
+function sheetOpen(inner) {
   const sheet = document.createElement('div');
-  sheet.className = 'sheet'; sheet.hidden = true;
-  sheet.innerHTML = `<div class="sheet-bg"></div><div class="sheet-card">
-    <a class="item" href="#import"><div><b>Import trades</b><div class="meta">TradingView order history (CSV)</div></div><span>›</span></a>
-    <a class="item" href="#libadd"><div><b>Add a chart to the library</b><div class="meta">Ticker, date and pattern</div></div><span>›</span></a>
-    <a class="item" href="#add"><div><b>Add a trade by hand</b></div><span>›</span></a>
-    <button class="secondary" style="width:100%;margin-top:8px" id="sheet-x">Cancel</button></div>`;
-  document.body.append(fab, sheet);
-  const close = () => (sheet.hidden = true);
-  fab.onclick = () => (sheet.hidden = false);
+  sheet.className = 'sheet';
+  sheet.innerHTML = `<div class="sheet-bg"></div><div class="sheet-card" role="dialog" aria-modal="true"><div class="grab"></div>${inner}</div>`;
+  document.body.append(sheet);
+  requestAnimationFrame(() => sheet.classList.add('open'));
+  const close = () => { sheet.classList.remove('open'); setTimeout(() => sheet.remove(), 260); };
   sheet.querySelector('.sheet-bg').onclick = close;
-  sheet.querySelector('#sheet-x').onclick = close;
   sheet.querySelectorAll('a').forEach((a) => a.addEventListener('click', close));
-})();
+  window.addEventListener('hashchange', close, { once: true });
+  return { el: sheet, close };
+}
+document.getElementById('add-btn').onclick = () => {
+  const s = sheetOpen(`<h3 class="sheet-h">Add</h3>
+    <a class="item" href="#import"><div><b>Import trades</b><div class="meta">TradingView order history (CSV)</div></div><span class="chev">›</span></a>
+    <a class="item" href="#add"><div><b>Add a trade by hand</b><div class="meta">Ticker, prices and size</div></div><span class="chev">›</span></a>
+    <a class="item" href="#libadd"><div><b>Add a chart to the library</b><div class="meta">Ticker, date and pattern</div></div><span class="chev">›</span></a>`);
+  s.el.querySelector('.sheet-card').setAttribute('aria-label', 'Add');
+};
+const PERIODS = [['all', 'All time'], ['ytd', 'This year'], ['90', 'Last 90 days'], ['30', 'Last 30 days'], ['month', 'This month']];
+const ACCOUNTS = [['all', 'All accounts'], ['paper', 'Paper'], ['live', 'Live']];
+function paintFilterPill() {
+  const p = (PERIODS.find(([v]) => v === ui.period) || PERIODS[0])[1];
+  const a = ui.account && ui.account !== 'all' ? ' · ' + (ACCOUNTS.find(([v]) => v === ui.account) || ['', ''])[1] : '';
+  document.getElementById('fpill-t').textContent = p + a;
+  document.getElementById('fpill').classList.toggle('on', ui.period !== 'all' || (ui.account && ui.account !== 'all'));
+}
+document.getElementById('fpill').onclick = () => {
+  const chips = (key, opts) => `<div class="chips" data-k="${key}">${opts.map(([v, l]) => `<button type="button" class="chip ${(ui[key] || 'all') === v ? 'on' : ''}" data-v="${v}">${l}</button>`).join('')}</div>`;
+  const s = sheetOpen(`<h3 class="sheet-h">Show</h3><div class="label" style="margin:4px 2px 8px">Period</div>${chips('period', PERIODS)}<div class="label" style="margin:18px 2px 8px">Account</div>${chips('account', ACCOUNTS)}
+    <button class="primary" style="width:100%;margin-top:22px" id="fdone">Done</button>`);
+  s.el.querySelectorAll('.chips').forEach((box) => box.onclick = (e) => {
+    const b = e.target.closest('.chip'); if (!b) return;
+    box.querySelectorAll('.chip').forEach((c) => c.classList.toggle('on', c === b));
+    const sel = document.getElementById('f-' + box.dataset.k);
+    sel.value = b.dataset.v; sel.dispatchEvent(new Event('change'));
+  });
+  s.el.querySelector('#fdone').onclick = s.close;
+};
 
 // ---------- Simulator ----------
 
@@ -1396,15 +1512,15 @@ function simView(id, params) {
     let scope = params.get('pattern') || '';
     if (!scope && focusPattern() && state.library.some((x) => x.pattern === focusPattern())) scope = focusPattern();
     let pool = state.library.filter((x) => !scope || matchesPattern(x.pattern, scope, !scope.includes(' / ')));
-    if (!pool.length) { html(`<div class="card empty-state" style="padding:24px"><h3>Add charts first</h3><p>The simulator replays charts from your library.</p><a class="btn" href="#libadd">＋ Add a chart</a></div>`); return; }
+    if (!pool.length) { html(`<div class="card empty-state" style="padding:24px"><h3>Add charts first</h3><p>The simulator replays charts from your library.</p><a class="btn primary" href="#libadd">Add a chart</a></div>`); return; }
     e = pool[Math.floor(Math.random() * pool.length)];
     blind = true;
   }
   const real = tradesOn(e.symbol, e.date);
-  html(`<div class="small muted" style="margin-bottom:8px">${blind ? 'Mystery chart: the ticker and date are revealed when you end the session.' : `${esc(e.symbol)} · ${fmtDate(e.date)}${e.pattern ? ' · ' + esc(patternLabel(e.pattern)) : ''}`}${real.length ? ' · you traded this day: your real trade is shown at the end' : ''}</div>
-    <div class="card"><div id="replay-slot"></div></div>`);
+  html(`<div class="small muted" style="margin:0 4px 10px">${blind ? 'Mystery chart: the ticker and date are revealed when you end the session.' : `${esc(e.symbol)} · ${fmtDate(e.date)}${e.pattern ? ' · ' + esc(patternLabel(e.pattern)) : ''}`}${real.length ? ' · you traded this day: your real trade is shown at the end' : ''}</div>
+    <div class="bleed"><div id="replay-slot"></div></div>`);
   const fake = { ...libAsTrade(e), hideInfo: blind };
-  mountReplay(document.getElementById('replay-slot'), fake, {}, state.settings, save, {
+  mountReplay(document.getElementById('replay-slot'), fake, {}, state.settings, save, { bleed: true,
     sim: true, realTrades: real,
     onSimEnd: async (sum, box) => {
       const rec = { id: 's' + Date.now().toString(36), libId: e.id || '', symbol: e.symbol, date: e.date, pattern: e.pattern || (real[0] && state.tags[real[0].id]?.pattern) || '', pnl: sum.pnl, r: sum.r, fills: sum.fills, created: new Date().toISOString() };
@@ -1413,20 +1529,23 @@ function simView(id, params) {
       const rg = real.reduce((a, t) => a + (t.open ? 0 : t.gross), 0);
       const avg = (fills, side) => { const f = fills.filter((x) => x.side === side); const q = f.reduce((a, x) => a + x.qty, 0); return q ? f.reduce((a, x) => a + x.qty * x.price, 0) / q : null; };
       const realFills = real.flatMap((t) => t.fills);
-      box.innerHTML = `<div class="spacer"></div><div class="note">
-        <b>${blind ? `${esc(e.symbol)} · ${fmtDate(e.date)}${e.pattern ? ' · ' + esc(patternLabel(e.pattern)) : ''}<br>` : ''}Session result: <span class="${cls(sum.pnl)}">${money(sum.pnl)}</span>${sum.r != null ? ` · ${num(sum.r, 2)}R` : ''}</b>
-        <span class="small"> (before fees)</span>
-        ${sum.fills.length ? '' : '<br>No orders placed.'}
-      </div>
-      ${real.length ? `<div class="spacer"></div><div class="table-wrap"><table>
-        <tr><th></th><th>Simulation</th><th>Real trade</th></tr>
-        <tr><td>First order</td><td>${sum.firstTime || '–'}</td><td>${realFills[0] ? fmtTime(realFills[0].time) : '–'}</td></tr>
-        <tr><td>Avg sell</td><td>${sum.avgSell ? num(sum.avgSell, 2) : '–'}</td><td>${avg(realFills, 'sell') ? num(avg(realFills, 'sell'), 2) : '–'}</td></tr>
-        <tr><td>Avg buy</td><td>${sum.avgBuy ? num(sum.avgBuy, 2) : '–'}</td><td>${avg(realFills, 'buy') ? num(avg(realFills, 'buy'), 2) : '–'}</td></tr>
-        <tr><td>Orders</td><td>${sum.fills.length}</td><td>${realFills.length}</td></tr>
-        <tr><td>P/L before fees</td><td class="${cls(sum.pnl)}">${money(sum.pnl)}</td><td class="${cls(rg)}">${money(rg)}</td></tr>
-      </table></div><p class="small muted">Real net P/L after fees: ${money(rp)}. Real executions are now shown on the chart as REAL arrows, your simulation as SIM dots.</p>` : ''}
-      <div class="row" style="flex-wrap:wrap;margin-top:8px"><button id="again">${blind ? 'Next mystery chart' : 'Try again'}</button>${e.id ? `<a class="btn secondary" href="#lib/${encodeURIComponent(e.id)}">Open chart</a>` : ''}</div>`;
+      const row = (k, a1, b1, c1 = '', c2 = '') => `<div class="cmp-r"><span class="k">${k}</span><span class="${c1}">${a1}</span>${real.length ? `<span class="${c2}">${b1}</span>` : ''}</div>`;
+      box.innerHTML = `<div class="sim-end">
+        <div class="label">${blind ? 'Mystery chart revealed' : 'Session result'}</div>
+        ${blind ? `<div class="pb-name" style="font-size:24px;margin:8px 0 2px">${esc(e.symbol)}</div><div class="small muted">${fmtDate(e.date)}${e.pattern ? ' · ' + esc(patternLabel(e.pattern)) : ''}</div>` : ''}
+        <div class="t-pnl ${cls(sum.pnl)}" style="margin-top:12px">${bigMoney(sum.pnl)}</div>
+        <div class="small muted" style="margin-top:6px">${sum.fills.length ? `before fees${sum.r != null ? ` · ${num(sum.r, 2)}R` : ''} · ${sum.fills.length} order${sum.fills.length === 1 ? '' : 's'}` : 'No orders placed.'}</div>
+        ${real.length ? `<div class="cmp">
+          <div class="cmp-r head"><span></span><span>Simulation</span><span>Real trade</span></div>
+          ${row('First order', sum.firstTime || '–', realFills[0] ? fmtTime(realFills[0].time) : '–')}
+          ${row('Avg sell', sum.avgSell ? num(sum.avgSell, 2) : '–', avg(realFills, 'sell') ? num(avg(realFills, 'sell'), 2) : '–')}
+          ${row('Avg buy', sum.avgBuy ? num(sum.avgBuy, 2) : '–', avg(realFills, 'buy') ? num(avg(realFills, 'buy'), 2) : '–')}
+          ${row('Orders', sum.fills.length, realFills.length)}
+          ${row('P&amp;L before fees', money(sum.pnl), money(rg), cls(sum.pnl), cls(rg))}
+        </div><p class="small muted" style="margin:10px 0 0">Real net P&amp;L after fees: ${money(rp)}. Your real executions now show on the chart as REAL arrows, the simulation as SIM dots.</p>` : ''}
+        <div class="t-actions" style="margin-bottom:0"><button class="primary" id="again">${blind ? 'Next mystery chart' : 'Try again'}</button>${e.id ? `<a class="btn secondary" href="#lib/${encodeURIComponent(e.id)}">Open chart</a>` : ''}</div>
+      </div>`;
+      box.scrollIntoView({ behavior: 'smooth', block: 'start' });
       box.querySelector('#again').onclick = () => route();
     },
   });
@@ -1434,63 +1553,6 @@ function simView(id, params) {
 
 // ---------- Gamification UI ----------
 
-function toast(text, big) {
-  const t = document.createElement('div');
-  t.className = 'toast' + (big ? ' big' : '');
-  t.textContent = text;
-  document.body.append(t);
-  setTimeout(() => t.remove(), big ? 3200 : 2200);
-}
-function confetti() {
-  const c = document.createElement('div');
-  c.className = 'confetti';
-  const cols = ['#ff3d8b', '#ff8a3d', '#ffd23d', '#2ee6ff', '#8b5cf6', '#41f0a8'];
-  for (let i = 0; i < 70; i++) {
-    const p = document.createElement('i');
-    p.style.left = Math.random() * 100 + 'vw';
-    p.style.background = cols[i % cols.length];
-    p.style.animationDelay = Math.random() * 0.5 + 's';
-    p.style.animationDuration = 1.2 + Math.random() * 1.2 + 's';
-    c.append(p);
-  }
-  document.body.append(c);
-  setTimeout(() => c.remove(), 3000);
-}
-
-// Called on every save: weekly challenges, level-ups and new badges.
-function checkRewards() {
-  const st = state.settings;
-  const ch = G.challenges(state, trades, planStatus);
-  const newCh = G.recordChallenges(st, ch);
-  const xp = G.xpBreakdown(state, trades, planStatus);
-  const ctx = G.badgeContext(state, trades, planStatus);
-  const unlocked = G.BADGES.filter((b) => b.test(ctx)).map((b) => b.id);
-  const first = st.lastLevel == null;
-  const seen = new Set(st.badgesSeen || []);
-  const fresh = unlocked.filter((id) => !seen.has(id));
-  st.badgesSeen = unlocked.concat([...seen].filter((id) => !unlocked.includes(id)));
-  if (first) { st.lastLevel = xp.level; return; }
-  if (xp.level > st.lastLevel) { setTimeout(() => { toast(`Level ${xp.level} · ${xp.rank}!`, true); confetti(); }, 150); }
-  st.lastLevel = Math.max(st.lastLevel, xp.level);
-  if (newCh) setTimeout(() => toast(`Weekly challenge complete · +50 XP`), 600);
-  fresh.forEach((id, i) => { const b = G.BADGES.find((x) => x.id === id); setTimeout(() => { toast(`Badge unlocked · ${b.name}`); confetti(); }, 900 + i * 1200); });
-}
-
-function levelRing(x) {
-  const r = 32, c = 2 * Math.PI * r, f = Math.min(1, x.into / x.need);
-  return `<div class="lvl"><svg viewBox="0 0 74 74"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff3d8b"/><stop offset=".6" stop-color="#ff8a3d"/><stop offset="1" stop-color="#ffd23d"/></linearGradient></defs>
-    <circle cx="37" cy="37" r="${r}" fill="none" stroke="rgba(255,255,255,.08)" stroke-width="7"/>
-    <circle cx="37" cy="37" r="${r}" fill="none" stroke="url(#lg)" stroke-width="7" stroke-linecap="round" stroke-dasharray="${c * f} ${c}"/></svg><b>${x.level}</b></div>`;
-}
-
-// One slim line: level, XP and streak. Taps through to Progress.
-function statusStrip() {
-  const x = G.xpBreakdown(state, trades, planStatus);
-  const s = x.streak;
-  html(`<a class="strip" href="#progress"><b>Lv ${x.level}</b><span class="muted">${x.rank}</span>
-    <span class="xpbar"><i style="width:${Math.round((x.into / x.need) * 100)}%"></i></span>
-    <span class="streak">🔥 ${s.current}</span><span class="muted">›</span></a>`);
-}
 // The single most useful next action, not a list.
 function nextStep() {
   const unrev = trades.filter((t) => !t.open && planStatus(t) == null).length;
@@ -1506,32 +1568,3 @@ function nextStep() {
   html(`<a class="card next" href="${n[0]}"><div><div class="k">Next step</div><b>${esc(n[1])}</b><div class="small muted">${esc(n[2])}</div></div><span class="muted">›</span></a>`);
 }
 
-function profileCard() {
-  const x = G.xpBreakdown(state, trades, planStatus);
-  const s = x.streak;
-  html(`<div class="card profile">
-    ${levelRing(x)}
-    <div><div class="rank">${x.rank}</div>
-      <div class="xpbar"><i style="width:${Math.round((x.into / x.need) * 100)}%"></i></div>
-      <div class="small muted">${x.into} / ${x.need} XP to level ${x.level + 1}</div>
-      <div class="small" style="margin-top:4px"><span class="streak">🔥 ${s.current}-day streak</span> <span class="muted">· best ${s.best}</span></div>
-    </div></div>`);
-}
-
-function progress() {
-  setTitle('Progress');
-  const x = G.xpBreakdown(state, trades, planStatus);
-  const ch = G.challenges(state, trades, planStatus);
-  const ctx = G.badgeContext(state, trades, planStatus);
-  profileCard();
-  html(`<div class="card"><h2>Weekly challenges</h2>
-      ${ch.list.map((c) => `<div class="challenge ${c.done ? 'done' : ''}"><div class="row between"><b>${c.done ? '✅ ' : c.failed ? '❌ ' : ''}${esc(c.title)}</b><span class="small muted">+50 XP</span></div>
-        <div class="xpbar"><i style="width:${Math.min(100, Math.round((c.have / c.need) * 100))}%"></i></div><div class="small muted">${Math.min(c.have, c.need)}/${c.need} · ${esc(c.note)}</div></div>`).join('')}
-      <p class="small muted">New challenges every Monday.</p></div>
-    <div class="card"><h2>Badges · ${G.BADGES.filter((b) => b.test(ctx)).length}/${G.BADGES.length}</h2>
-      <div class="badges">${G.BADGES.map((b, i) => `<div class="bdg ${b.test(ctx) ? '' : 'locked'}">${G.badgeSvg(b, i)}<b>${esc(b.name)}</b>${esc(b.desc)}</div>`).join('')}</div></div>
-    <div class="card"><h2>How you earn XP</h2><div class="table-wrap"><table>
-      ${x.parts.map(([k, n, w]) => `<tr><td>${k}</td><td style="text-align:right">${n} × ${w}</td><td style="text-align:right"><b>${n * w}</b></td></tr>`).join('')}
-      <tr><td><b>Total</b></td><td></td><td style="text-align:right"><b>${x.xp} XP</b></td></tr></table></div>
-      <p class="small muted">XP rewards the process (reviewing, studying, respecting your plan), never profit. Best streak: ${x.streak.best} days.</p></div>`);
-}

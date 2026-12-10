@@ -20,30 +20,48 @@ const shortMoney = (v) => {
   return (v < 0 ? '−$' : '$') + s;
 };
 
-export function lineChart(el, pts, { xLabel, tip, onTap }) {
+// minimal: no axes or grid, a smooth line and a soft fill (used for the Desk hero).
+export function lineChart(el, pts, { xLabel, tip, onTap, minimal, color = 'var(--line)', zero = true, drawdown = false }) {
   const W = Math.max(300, el.clientWidth || 340);
-  const H = Math.round(Math.min(320, Math.max(200, W * 0.5)));
-  const m = { l: 48, r: 12, t: 10, b: 24 };
-  const ys = pts.map((p) => p.y).concat(0);
+  const H = minimal ? 104 : Math.round(Math.min(320, Math.max(200, W * 0.5)));
+  const m = minimal ? { l: 16, r: 16, t: 10, b: 4 } : { l: 48, r: 12, t: 10, b: 24 };
+  const ys = zero ? pts.map((p) => p.y).concat(0) : pts.map((p) => p.y);
   const ticks = niceTicks(Math.min(...ys), Math.max(...ys));
-  const y0 = ticks[0], y1 = ticks[ticks.length - 1];
+  let y0 = ticks[0], y1 = ticks[ticks.length - 1];
+  if (!zero && minimal) { const lo = Math.min(...ys), hi = Math.max(...ys), pad = (hi - lo || Math.abs(hi) * 0.01 || 1) * 0.08; y0 = lo - pad; y1 = hi + pad; }
   const n = pts.length;
   const X = (i) => m.l + (n === 1 ? (W - m.l - m.r) / 2 : (i / (n - 1)) * (W - m.l - m.r));
   const Y = (v) => m.t + (1 - (v - y0) / (y1 - y0)) * (H - m.t - m.b);
-  const path = pts.map((p, i) => `${i ? 'L' : 'M'}${X(i).toFixed(1)},${Y(p.y).toFixed(1)}`).join('');
-  const area = `${path}L${X(n - 1).toFixed(1)},${Y(0).toFixed(1)}L${X(0).toFixed(1)},${Y(0).toFixed(1)}Z`;
+  let path = pts.map((p, i) => `${i ? 'L' : 'M'}${X(i).toFixed(1)},${Y(p.y).toFixed(1)}`).join('');
+  if (minimal && n > 2) { // Catmull-Rom to Bezier: a smooth curve through every point
+    const P = pts.map((p, i) => [X(i), Y(p.y)]);
+    path = `M${P[0][0].toFixed(1)},${P[0][1].toFixed(1)}`;
+    for (let i = 0; i < n - 1; i++) {
+      const p0 = P[i - 1] || P[i], p1 = P[i], p2 = P[i + 1], p3 = P[i + 2] || p2;
+      path += `C${(p1[0] + (p2[0] - p0[0]) / 6).toFixed(1)},${(p1[1] + (p2[1] - p0[1]) / 6).toFixed(1)} ${(p2[0] - (p3[0] - p1[0]) / 6).toFixed(1)},${(p2[1] - (p3[1] - p1[1]) / 6).toFixed(1)} ${p2[0].toFixed(1)},${p2[1].toFixed(1)}`;
+    }
+  }
+  const base = minimal ? H : Y(0);
+  const area = `${path}L${X(n - 1).toFixed(1)},${base.toFixed(1)}L${X(0).toFixed(1)},${base.toFixed(1)}Z`;
+  let dd = '';
+  if (drawdown && n > 1) { // shade the gap between the running peak and the curve
+    let peak = -Infinity; const top = [], bot = [];
+    pts.forEach((p, i) => { peak = Math.max(peak, p.y); top.push(`${X(i).toFixed(1)},${Y(peak).toFixed(1)}`); bot.push(`${X(i).toFixed(1)},${Y(p.y).toFixed(1)}`); });
+    dd = `<polygon points="${top.join(' ')} ${bot.reverse().join(' ')}" fill="var(--neg-fill)" fill-opacity=".22"/>`;
+  }
   const xt = [];
   const k = Math.min(n, Math.max(2, Math.floor(W / 90)));
   for (let j = 0; j < k; j++) xt.push(Math.round((j * (n - 1)) / Math.max(1, k - 1)));
   const last = pts[n - 1];
+  const gid = (lineChart.n = (lineChart.n || 0) + 1);
   el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Equity curve: ${n} trades, ending at ${shortMoney(last.y)}">
-    <defs><linearGradient id="eqfill" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="var(--line)" stop-opacity=".18"/><stop offset="1" stop-color="var(--line)" stop-opacity="0"/></linearGradient></defs>
-    ${ticks.map((t) => `<line x1="${m.l}" x2="${W - m.r}" y1="${Y(t)}" y2="${Y(t)}" stroke="var(${t === 0 ? '--axis' : '--grid'})" stroke-width="1"/><text x="${m.l - 6}" y="${Y(t) + 4}" text-anchor="end">${shortMoney(t)}</text>`).join('')}
-    ${[...new Set(xt)].map((i) => `<text x="${X(i)}" y="${H - 6}" text-anchor="${i === 0 ? 'start' : i === n - 1 ? 'end' : 'middle'}">${xLabel(pts[i])}</text>`).join('')}
-    <path d="${area}" fill="url(#eqfill)"/>
-    <path d="${path}" fill="none" stroke="var(--line)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-    <circle cx="${X(n - 1)}" cy="${Y(last.y)}" r="4" fill="var(--line)" stroke="var(--surface)" stroke-width="2"/>
-    <g class="hover" style="display:none"><line class="vx" y1="${m.t}" y2="${H - m.b}" stroke="var(--axis)" stroke-dasharray="3 3"/><circle class="dot" r="5" fill="var(--line)" stroke="var(--surface)" stroke-width="2"/></g>
+    <defs><linearGradient id="eqfill${gid}" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="${color}" stop-opacity="${drawdown ? .12 : .22}"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></linearGradient></defs>
+    ${minimal ? '' : ticks.map((t) => `<line x1="${m.l}" x2="${W - m.r}" y1="${Y(t)}" y2="${Y(t)}" stroke="var(${t === 0 ? '--axis' : '--grid'})" stroke-width="1"/><text x="${m.l - 6}" y="${Y(t) + 4}" text-anchor="end">${shortMoney(t)}</text>`).join('')}
+    ${minimal ? '' : [...new Set(xt)].map((i) => `<text x="${X(i)}" y="${H - 6}" text-anchor="${i === 0 ? 'start' : i === n - 1 ? 'end' : 'middle'}">${xLabel(pts[i])}</text>`).join('')}
+    <path d="${area}" fill="url(#eqfill${gid})"/>${dd}
+    <path d="${path}" fill="none" stroke="${color}" stroke-width="${minimal ? 1.6 : 2}" stroke-linejoin="round" stroke-linecap="round"/>
+    ${minimal ? `<circle cx="${X(n - 1)}" cy="${Y(last.y)}" r="7" fill="${color}" fill-opacity=".18"/>` : ''}<circle cx="${X(n - 1)}" cy="${Y(last.y)}" r="${minimal ? 3 : 4}" fill="${color}" stroke="var(--surface)" stroke-width="${minimal ? 0 : 2}"/>
+    <g class="hover" style="display:none"><line class="vx" y1="${m.t}" y2="${H - m.b}" stroke="var(--axis)" stroke-dasharray="3 3"/><circle class="dot" r="5" fill="${color}" stroke="var(--surface)" stroke-width="2"/></g>
     <rect x="${m.l}" y="0" width="${W - m.l - m.r}" height="${H}" fill="transparent" class="hit"/>
   </svg>`;
   const svg = el.querySelector('svg');

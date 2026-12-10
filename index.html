@@ -7,18 +7,28 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Trade Review">
-<meta name="theme-color" content="#1d1626">
+<meta name="theme-color" content="#0B0C0F">
 <title>Trade Review</title>
+<script>try { const t = localStorage.getItem('theme'); if (t) document.documentElement.dataset.theme = t; } catch (e) {}</script>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="icon" href="icons/icon-192.png">
-<link rel="preload" href="fonts/bungee.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/space-grotesk.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-<header class="top">
-  <h1><span id="title">Journal</span> <a href="#settings" id="syncdot" class="syncdot"></a></h1>
-  <div class="filters" id="filters">
+<header class="top" id="top">
+  <div class="brand">
+    <span class="logo" id="brandlogo"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M3 13 L7 8 L10 10 L15 4" stroke="#14110B" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+    <h1><span id="title">Desk</span> <a href="#settings" id="syncdot" class="syncdot"></a></h1>
+  </div>
+  <div class="top-actions">
+    <button class="fpill" id="fpill" type="button" aria-haspopup="dialog" aria-label="Filters"><span id="fpill-t">All time</span><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 10l5 5 5-5"/></svg></button>
+    <button class="icon-btn" id="add-btn" type="button" aria-label="Add trades or charts"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M12 5.5v13M5.5 12h13"/></svg></button>
+    <a class="icon-btn" href="#settings" aria-label="Settings"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg></a>
+  </div>
+  <div class="filters" id="filters" hidden>
     <select id="f-period" aria-label="Period">
       <option value="all">All time</option>
       <option value="ytd">This year</option>
@@ -34,11 +44,12 @@
   </div>
 </header>
 <main id="view"></main>
-<nav class="tabs" id="tabs">
-  <a href="#journal" data-tab="journal"><span class="ic">◧</span>Journal</a>
-  <a href="#trades" data-tab="trades"><span class="ic">☰</span>Trades</a>
-  <a href="#playbook" data-tab="playbook"><span class="ic">◈</span>Playbook</a>
-  <a href="#settings" data-tab="settings"><span class="ic">⚙︎</span>Settings</a>
+<nav class="tabs" id="tabs" aria-label="Sections">
+  <a href="#journal" data-tab="journal"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 18 L9 12 L13 15 L20 6"/></svg>Desk</a>
+  <a href="#trades" data-tab="trades"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><rect x="5" y="4" width="14" height="16" rx="2.5"/><path d="M8.5 9h7M8.5 13h7M8.5 17h4"/></svg>Journal</a>
+  <a href="#replay" data-tab="train"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M10 8.5v7l5.5-3.5z"/></svg>Replay</a>
+  <a href="#community" data-tab="community"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="9" cy="9" r="3"/><circle cx="17" cy="10" r="2.4"/><path d="M3.5 19c.8-3 3-4.5 5.5-4.5s4.7 1.5 5.5 4.5M14.5 15.2c2.6-.6 4.9.6 6 3.8"/></svg>Community</a>
+  <a href="#playbook" data-tab="playbook"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"><path d="M6 4h9l3 3v13H6z"/><path d="M9 11h6M9 15h6"/></svg>Playbook</a>
 </nav>
 <div id="tip" class="tip" hidden></div>
 <script type="module" src="js/app.js"></script>
