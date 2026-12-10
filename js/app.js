@@ -161,6 +161,7 @@ const patternLabel = (p) => (p === C.IMPULSE ? 'Off-plan / impulse' : p ? p.repl
 // ---------- Router ----------
 
 const view = document.getElementById('view');
+document.querySelector('.brand').addEventListener('click', (e) => { if (e.target.closest('#syncdot')) return; if (location.hash === '#journal' || location.hash === '') { window.scrollTo({ top: 0, behavior: 'smooth' }); } else location.hash = '#journal'; });
 // Block pinch-zoom of the page (iOS Safari ignores user-scalable=no); the charts handle their own pinch.
 for (const ev of ['gesturestart', 'gesturechange']) document.addEventListener(ev, (e) => e.preventDefault(), { passive: false });
 
@@ -1289,7 +1290,7 @@ function playbook() {
       const s2 = C.summarize(list.filter((t) => matchesPattern(state.tags[t.id]?.pattern, k, false)), state.tags);
       return `<a class="psub" href="#pb/${encodeURIComponent(k)}"><span>${esc(it)}</span><span class="muted">${s2.count} · ${pct(s2.winRate)}</span><span class="${cls(s2.total)}">${s2.count ? money(s2.total) : '–'}</span></a>`;
     }).join('');
-    return `<div class="card pcard${key === fp ? ' focus' : ''}">
+    return `<div class="swipe" data-key="${esc(key)}"><button class="swipe-del" aria-label="Delete ${esc(key)}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 7h15M9.5 7V4.8h5V7M6.5 7l.9 12.2h9.2L17.5 7M10.3 10.5v5.5M13.7 10.5v5.5"/></svg></button><div class="card pcard${key === fp ? ' focus' : ''}">
       <a class="pc-top" href="#pb/${encodeURIComponent(key)}">
         <div><div class="pc-name">${key === fp ? '<span class="focus-tag">Focus</span>' : ''}${esc(key)}</div>
         <div class="pc-meta"><span class="edge ${edge.cls}">${edge.text}</span>${hasRules ? '' : '<span>· No rules yet</span>'}</div></div>
@@ -1302,7 +1303,7 @@ function playbook() {
         <div><div class="k">P&amp;L</div><div class="v ${cls(st.total)}">${st.count ? moneyShort(st.total) : '–'}</div></div>
       </div>
       ${subs ? `<div class="pc-subs">${subs}</div>` : ''}
-    </div>`;
+    </div></div>`;
   };
   const imp = C.summarize(list.filter((t) => state.tags[t.id]?.pattern === C.IMPULSE), state.tags);
   html(`<a class="card lib-link" href="#library"><div><div class="k">Library</div><b>${state.library.length} chart${state.library.length === 1 ? '' : 's'}</b> <span class="muted small">· your examples, ready to replay</span></div><span class="chev">›</span></a>
@@ -1311,6 +1312,47 @@ function playbook() {
     ${imp.count ? `<a class="card lib-link" href="#pb/${C.IMPULSE}"><div><div class="k">Off-plan / impulse</div><b class="${cls(imp.total)}">${money(imp.total)}</b> <span class="muted small">· ${imp.count} trades · win ${pct(imp.winRate)}</span></div><span class="chev">›</span></a>` : ''}
     ${newForm}`);
   bindNew();
+  bindSwipeDelete();
+}
+
+// Swipe a pattern card to the left to reveal a delete button.
+function bindSwipeDelete() {
+  const W = 96;
+  let open = null;
+  const shut = (sw) => { if (sw) sw.querySelector('.card').style.transform = ''; if (open === sw) open = null; };
+  document.querySelectorAll('.swipe').forEach((sw) => {
+    const card = sw.querySelector('.card');
+    let x0 = 0, y0 = 0, dx = 0, mode = '';
+    card.addEventListener('touchstart', (e) => { const t = e.touches[0]; x0 = t.clientX; y0 = t.clientY; dx = 0; mode = ''; if (open && open !== sw) shut(open); }, { passive: true });
+    card.addEventListener('touchmove', (e) => {
+      const t = e.touches[0], mx = t.clientX - x0, my = t.clientY - y0;
+      if (!mode) { if (Math.abs(mx) > 8 && Math.abs(mx) > Math.abs(my)) mode = 'h'; else if (Math.abs(my) > 8) mode = 'v'; }
+      if (mode !== 'h') return;
+      e.preventDefault();
+      sw.classList.add('dragging');
+      const base = open === sw ? -W : 0;
+      dx = Math.max(-W * 1.3, Math.min(0, base + mx));
+      card.style.transform = `translateX(${dx}px)`;
+    }, { passive: false });
+    card.addEventListener('touchend', () => {
+      sw.classList.remove('dragging');
+      if (mode !== 'h') return;
+      if (dx < -W / 2) { card.style.transform = `translateX(${-W}px)`; open = sw; } else shut(sw);
+    });
+    card.addEventListener('click', (e) => { if (open === sw || mode === 'h') { e.preventDefault(); e.stopPropagation(); if (mode !== 'h') shut(sw); mode = ''; } }, true);
+    sw.querySelector('.swipe-del').onclick = async () => {
+      const key = sw.dataset.key;
+      const u = patternUsage(key, true);
+      if (!confirm(`Delete “${key}”?${u.trades || u.lib ? ` ${u.trades} trades and ${u.lib} library charts will lose this tag.` : ''}`)) { shut(sw); return; }
+      const g = state.settings.patterns.find((x) => x.group === key);
+      clearPattern(key, true);
+      const pb = state.settings.playbook || {};
+      for (const k of Object.keys(pb)) if (k === key || k.startsWith(key + ' / ')) delete pb[k];
+      if (g) state.settings.patterns.splice(state.settings.patterns.indexOf(g), 1);
+      if (state.settings.focus === key) state.settings.focus = '';
+      await save(); keepScroll = true; route();
+    };
+  });
 }
 
 function pbDetail(key) {

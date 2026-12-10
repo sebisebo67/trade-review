@@ -27,17 +27,21 @@ export async function setKeys(k) { return k ? S.set('alpaca', k) : S.del('alpaca
 
 export async function fetchBars(symbol, date, tf, { force = false } = {}) {
   const ck = `bars:${symbol}:${date}:${tf}`;
-  if (!force) { const c = await S.get(ck); if (c) return c; }
+  // Recent days are still filling in: their cache expires after 5 minutes. Older days are cached for good.
+  const recent = Date.parse(addDays(date, 2) + 'T00:00:00Z') > Date.now();
+  if (!force) { const c = await S.get(ck); if (c && (!recent || Date.now() - Date.parse(c.fetched) < 5 * 60e3)) return c; }
   const keys = await getKeys();
   if (!keys) throw new Error('nokey');
   if (!navigator.onLine) throw new Error('offline');
   const start = addDays(date, -4) + 'T08:00:00Z';
   const end = addDays(date, 1) + 'T01:00:00Z';
-  const tryFeed = async (feed) => {
+  // The free SIP feed stops 15 minutes before now; ask SIP up to then, IEX covers the rest.
+  const sipEnd = new Date(Math.min(Date.parse(end), Date.now() - 16 * 60e3)).toISOString();
+  const tryFeed = async (feed, endAt = end) => {
     let bars = [];
     let token = '';
     for (let page = 0; page < 10; page++) {
-      const url = `https://data.alpaca.markets/v2/stocks/${encodeURIComponent(symbol)}/bars?timeframe=${TF[tf]}&start=${start}&end=${end}&limit=10000&adjustment=raw&feed=${feed}&sort=asc${token ? '&page_token=' + encodeURIComponent(token) : ''}`;
+      const url = `https://data.alpaca.markets/v2/stocks/${encodeURIComponent(symbol)}/bars?timeframe=${TF[tf]}&start=${start}&end=${endAt}&limit=10000&adjustment=raw&feed=${feed}&sort=asc${token ? '&page_token=' + encodeURIComponent(token) : ''}`;
       const r = await fetch(url, { headers: { 'APCA-API-KEY-ID': keys.id, 'APCA-API-SECRET-KEY': keys.secret } });
       if (!r.ok) { const e = new Error('http'); e.status = r.status; e.body = await r.text().catch(() => ''); throw e; }
       const j = await r.json();
@@ -49,8 +53,13 @@ export async function fetchBars(symbol, date, tf, { force = false } = {}) {
   };
   let feed = 'sip';
   let bars;
-  try { bars = await tryFeed('sip'); }
-  catch (e) {
+  try {
+    bars = await tryFeed('sip', sipEnd);
+    if (recent && Date.parse(sipEnd) < Date.parse(end)) { // top up the last minutes from IEX
+      const last = bars.length ? Date.parse(bars[bars.length - 1].t) : 0;
+      try { const tail = (await tryFeed('iex')).filter((b) => Date.parse(b.t) > last); if (tail.length) { bars = bars.concat(tail); feed = 'sip+iex'; } } catch {}
+    }
+  } catch (e) {
     if (e.status === 403 || e.status === 422) { feed = 'iex'; bars = await tryFeed('iex'); }
     else throw e;
   }
@@ -436,6 +445,9 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
         timeScale: { timeVisible: true, secondsVisible: false, rightOffset: 8, ...(trade.hideInfo ? { tickMarkFormatter: (t) => new Date(t * 1000).toISOString().slice(11, 16) } : {}) },
         localization: trade.hideInfo ? { timeFormatter: (t) => new Date(t * 1000).toISOString().slice(11, 16) } : undefined,
         rightPriceScale: { scaleMargins: { top: 0.08, bottom: 0.25 } },
+        // A vertical swipe on the chart scrolls the page; horizontal drag and pinch stay on the chart.
+        handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
+        handleScale: { mouseWheel: true, pinch: true, axisPressedMouseMove: { time: true, price: true }, axisDoubleClickReset: true },
       });
       bgS = chart.addSeries(HistogramSeries, { priceScaleId: 'bg', lastValueVisible: false, priceLineVisible: false, base: 0 });
       chart.priceScale('bg').applyOptions({ scaleMargins: { top: 0, bottom: 0 }, visible: false });

@@ -1,5 +1,5 @@
 // Offline cache for the app shell. Bump VERSION on every release.
-const VERSION = 'tr-v17c';
+const VERSION = 'tr-v17d';
 const ASSETS = [
   './', './index.html', './styles.css', './manifest.webmanifest',
   './js/app.js', './js/core.js', './js/store.js', './js/charts.js', './js/replay.js', './js/sync.js', './js/game.js', './js/intro.js', './fonts/inter.woff2', './fonts/space-grotesk.woff2', './js/firebase-config.js', './vendor/firebase.mjs',
