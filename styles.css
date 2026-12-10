@@ -46,15 +46,15 @@
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; background: var(--page); color: var(--ink);
   font: 15px/1.45 'Inter', -apple-system, BlinkMacSystemFont, system-ui, sans-serif; font-feature-settings: 'tnum' 1, 'cv11' 1; }
-body { padding-top: var(--safe-t); padding-bottom: calc(96px + var(--safe-b)); min-height: 100vh;
+body { padding-top: 0; padding-bottom: calc(96px + var(--safe-b)); min-height: 100vh;
   background: radial-gradient(120% 420px at 50% 0%, var(--glow) 0%, var(--page) 70%) no-repeat, var(--page); }
 a { color: var(--link); text-decoration: none; }
 h1, h2, h3, h4 { font-family: 'Space Grotesk', 'Inter', sans-serif; letter-spacing: -.2px; }
 
 /* ---------- Header ---------- */
-.top { position: sticky; top: 0; z-index: 5; padding: 12px 18px 8px; display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; justify-content: space-between;
-  background: color-mix(in srgb, var(--page) 82%, transparent); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); transition: box-shadow .3s; }
-.top.scrolled { box-shadow: 0 1px 0 var(--hair); }
+.top { position: sticky; top: 0; z-index: 5; padding: calc(12px + var(--safe-t)) 18px 8px; display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; justify-content: space-between;
+  background: transparent; transition: box-shadow .3s, background-color .2s; }
+.top.scrolled { box-shadow: 0 1px 0 var(--hair); background: var(--page); }
 .brand { display: flex; align-items: center; gap: 10px; color: var(--ink); min-width: 0; }
 .logo { width: 28px; height: 28px; flex: none; border-radius: 8px; background: linear-gradient(160deg, #FFC56A, #F0A030);
   box-shadow: 0 4px 14px rgba(255,170,60,.35), inset 0 1px 0 rgba(255,255,255,.35); display: grid; place-items: center; }
