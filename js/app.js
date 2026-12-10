@@ -174,16 +174,17 @@ function route() {
   const [path, query] = h.split('?');
   const params = new URLSearchParams(query || '');
   const [name, arg] = path.split('/');
-  const tab = { journal: 'journal', progress: 'journal', dash: 'journal', calendar: 'journal', trades: 'trades', trade: 'trades', import: 'trades', add: 'trades',
+  const tab = { journal: 'journal', progress: 'journal', dash: 'journal', calendar: 'journal', trades: 'trades', trade: 'trades', review: 'trades', import: 'trades', add: 'trades',
     playbook: 'playbook', patterns: 'playbook', pb: 'playbook', library: 'playbook', lib: 'playbook', libadd: 'playbook', replay: 'train', train: 'train', sim: 'train',
     community: 'community', settings: '', more: '' }[name] ?? 'journal';
   document.querySelectorAll('.tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
   const views = { journal, progress: journal, community, dash: journal, calendar: journal, patterns: playbook, playbook, pb: pbDetail, replay: replayHub, train: replayHub, sim: simView,
-    trades: tradeList, trade: tradeDetail, more, settings: more, import: importView, add: addTrade, library, lib: libDetail, libadd: libAdd };
+    trades: tradeList, trade: tradeDetail, review: reviewStart, more, settings: more, import: importView, add: addTrade, library, lib: libDetail, libadd: libAdd };
   const fn = views[name] || journal;
   document.getElementById('fpill').hidden = !(['journal', 'dash', 'calendar', 'trades', 'playbook', 'patterns', 'pb'].includes(name) || !views[name]);
   paintFilterPill();
   view.innerHTML = '';
+  document.body.classList.remove('reviewing');
   view.classList.toggle('enter', !keepScroll);
   if (!keepScroll) { void view.offsetWidth; window.scrollTo(0, 0); }
   keepScroll = false;
@@ -206,6 +207,7 @@ function paintThemeBtn() { if (!themeBtn) { document.querySelector('meta[name=th
 if (themeBtn) themeBtn.onclick = () => { const t = isDark() ? 'light' : 'dark'; document.documentElement.dataset.theme = t; localStorage.setItem('theme', t); paintThemeBtn(); route(); };
 paintThemeBtn();
 addEventListener('scroll', () => document.getElementById('top').classList.toggle('scrolled', scrollY > 4), { passive: true });
+new ResizeObserver(([e]) => document.documentElement.style.setProperty('--top-h', e.target.offsetHeight + 'px')).observe(document.getElementById('top'));
 function html(s) { view.insertAdjacentHTML('beforeend', s); }
 
 // ---------- Dashboard ----------
@@ -454,49 +456,79 @@ function patternOptions(selected, { includeEmpty = true } = {}) {
   return o;
 }
 
+// A trade counts as reviewed once its plan status is known, or once it went through review mode.
+const needsReview = (t) => !t.open && !state.tags[t.id]?.reviewed && planStatus(t) == null;
+const heldMin = (t) => (t.exitTime ? Math.max(0, Math.round((new Date(t.exitTime) - new Date(t.entryTime)) / 60000)) : null);
+const fmtHeld = (m) => (m == null ? '' : m < 60 ? m + ' min' : m < 1440 ? (m / 60).toFixed(1).replace('.0', '') + ' h' : Math.round(m / 1440) + ' d');
+const fmtDay = (d) => new Date(d + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+
 function tradeList(_, params) {
   setTitle('Journal');
   if (!trades.length) return emptyState();
-  let list = filtered();
+  const all = filtered();
+  let list = all;
   let heading = '';
   const day = params.get('day');
   const pattern = params.get('pattern');
   const group = params.get('group');
+  const f = params.get('f') || (params.get('unreviewed') ? 'todo' : params.get('untagged') ? 'none' : '');
   if (day) { list = list.filter((t) => (t.exitTime || t.entryTime).slice(0, 10) === day || t.date === day); heading = fmtDate(day); }
-  if (pattern) { list = list.filter((t) => state.tags[t.id]?.pattern === pattern); heading = patternLabel(pattern); }
   if (group) { list = list.filter((t) => C.patternGroup(state.tags[t.id]?.pattern) === group); heading = group; }
-  if (params.get('untagged')) { list = list.filter((t) => !state.tags[t.id]?.pattern); heading = 'Trades without a pattern'; }
-  if (params.get('unreviewed')) { list = list.filter((t) => !t.open && planStatus(t) == null); heading = 'Trades to review'; }
-  const q = params.get('q') || '';
-  if (q) list = list.filter((t) => t.symbol.includes(q.toUpperCase()));
+  if (pattern) list = list.filter((t) => state.tags[t.id]?.pattern === pattern);
+  if (f === 'win') list = list.filter((t) => !t.open && t.pnl > 0);
+  if (f === 'loss') list = list.filter((t) => !t.open && t.pnl < 0);
+  if (f === 'todo') list = list.filter(needsReview);
+  if (f === 'none') list = list.filter((t) => !state.tags[t.id]?.pattern);
+  const q = (params.get('q') || '').trim();
+  if (q) {
+    const ql = q.toLowerCase();
+    list = list.filter((t) => { const tg = state.tags[t.id] || {}; return t.symbol.toLowerCase().includes(ql) || (tg.pattern && patternLabel(tg.pattern).toLowerCase().includes(ql)) || (tg.notes || '').toLowerCase().includes(ql); });
+  }
   list = list.slice().reverse();
   const st = C.summarize(list, state.tags);
-  html(`<div class="row" style="margin-bottom:10px">
-      <input id="q" class="search" placeholder="Search ticker" value="${esc(q)}" style="flex:1" autocapitalize="characters" type="search">
-    </div>
-    ${heading ? `<div class="row between" style="margin-bottom:8px"><b>${esc(heading)}</b><a href="#trades" class="small">Show all</a></div>` : ''}
-    <div class="small muted" style="margin-bottom:8px">${list.length} trades · <span class="${cls(st.total)}">${money(st.total)}</span> · win rate ${pct(st.winRate)}</div>
-    <div class="list">${list.map(tradeRow).join('') || '<div class="item muted">No trades match.</div>'}</div>`);
+  const todo = all.filter(needsReview);
+  const usedPats = [...new Set(all.map((t) => state.tags[t.id]?.pattern).filter(Boolean))];
+  const link = (k, v) => { const p = new URLSearchParams(params); p.delete('unreviewed'); p.delete('untagged'); if (v) p.set(k, v); else p.delete(k); const s = p.toString(); return '#trades' + (s ? '?' + s : ''); };
+  const chip = (k, v, label, on) => `<a class="chip${on ? ' on' : ''}" href="${link(k, on ? '' : v)}">${label}</a>`;
+  // Group by trading day, newest first.
+  const days = [];
+  for (const t of list) { const d = t.date; if (!days.length || days[days.length - 1].d !== d) days.push({ d, ts: [] }); days[days.length - 1].ts.push(t); }
+  html(`${todo.length ? `<a class="review-cta" href="#review"><div><b>Review ${Math.min(5, todo.length)} trade${todo.length > 1 ? 's' : ''}</b><div class="small muted">${todo.length} waiting · pattern, plan and mistakes, one after another</div></div><span class="review-go">Start</span></a>` : ''}
+    <input id="q" class="search" placeholder="Search ticker, pattern, notes" value="${esc(q)}" style="width:100%" type="search" autocapitalize="off">
+    <div class="qchips">${chip('f', '', 'All', !f && !pattern)}${chip('f', 'win', 'Winners', f === 'win')}${chip('f', 'loss', 'Losers', f === 'loss')}${chip('f', 'todo', `To review${todo.length ? ` <span class="n">${todo.length}</span>` : ''}`, f === 'todo')}${chip('f', 'none', 'No pattern', f === 'none')}${usedPats.length ? '<span class="ind-sep"></span>' : ''}${usedPats.map((pt) => chip('pattern', pt, esc(patternLabel(pt)), pattern === pt)).join('')}</div>
+    ${heading ? `<div class="row between" style="margin:4px 0 8px"><b>${esc(heading)}</b><a href="#trades" class="small">Show all</a></div>` : ''}
+    <div class="small muted" style="margin:2px 0 4px">${list.length} trades · <span class="${cls(st.total)}">${money(st.total)}</span> · win rate ${pct(st.winRate)}</div>
+    ${days.map(({ d, ts }) => { const tot = ts.reduce((a, t) => a + (t.open ? 0 : t.pnl), 0); return `<section class="day"><div class="day-h"><span>${fmtDay(d)}</span><span class="small muted">${ts.length} trade${ts.length > 1 ? 's' : ''} · <b class="${cls(tot)}">${money(tot)}</b></span></div><div class="list">${ts.map(tradeRow).join('')}</div></section>`; }).join('') || '<div class="list"><div class="item muted">No trades match.</div></div>'}`);
   const qi = document.getElementById('q');
-  qi.addEventListener('change', () => { params.set('q', qi.value.trim()); location.hash = '#trades?' + params.toString(); });
+  qi.addEventListener('change', () => { const p = new URLSearchParams(params); if (qi.value.trim()) p.set('q', qi.value.trim()); else p.delete('q'); location.hash = '#trades?' + p.toString(); });
 }
 
 function tradeRow(t) {
   const tag = state.tags[t.id] || {};
   const ret = tradeReturn(t);
+  const r = C.tradeMetrics(t, tag).realizedR;
+  const held = fmtHeld(heldMin(t));
   return `<a class="item trow" href="#trade/${encodeURIComponent(t.id)}">
     <div>
-      <div class="trow-h"><span class="sym">${esc(t.symbol)}</span><span class="side-tag ${t.side}">${t.side}</span>${t.open ? '<span class="badge warn">open</span>' : ''}</div>
-      <div class="meta">${fmtDate(t.date)} · ${fmtTime(t.entryTime)} · ${t.qty} sh</div>
+      <div class="trow-h"><span class="sym">${esc(t.symbol)}</span><span class="side-tag ${t.side}">${t.side}</span>${t.open ? '<span class="badge warn">open</span>' : needsReview(t) ? '<span class="todo-dot" title="To review" aria-label="To review"></span>' : ''}</div>
+      <div class="meta">${fmtTime(t.entryTime)}${held ? ' · ' + held : ''} · ${t.qty} sh</div>
       <div class="meta pat ${tag.pattern ? '' : 'none'}">${tag.pattern ? esc(patternLabel(tag.pattern)) : 'No pattern yet'}</div>
     </div>
-    <div class="amt-col"><div class="amt ${cls(t.pnl)}">${t.open ? '–' : money(t.pnl)}</div>${t.open || ret == null ? '' : `<div class="meta">${pctSigned(ret)}</div>`}</div>
+    <div class="amt-col"><div class="amt ${cls(t.pnl)}">${t.open ? '–' : money(t.pnl)}</div>${t.open ? '' : r != null ? `<div class="meta r-mult ${cls(r)}">${r > 0 ? '+' : ''}${num(r, 1)}R</div>` : ret == null ? '' : `<div class="meta">${pctSigned(ret)}</div>`}</div>
   </a>`;
+}
+
+// Review mode: the trades waiting for a review, one after another.
+function reviewStart() {
+  const q = filtered().filter(needsReview).slice().reverse().slice(0, 5).map((t) => t.id);
+  if (!q.length) { location.replace('#trades'); return; }
+  sessionStorage.setItem('rq', JSON.stringify({ ids: q, done: 0 }));
+  location.replace('#trade/' + encodeURIComponent(q[0]) + '?review=1');
 }
 
 // ---------- Trade detail ----------
 
-function tradeDetail(id) {
+function tradeDetail(id, params) {
   const t = trades.find((x) => x.id === id);
   if (!t) { setTitle('Trade'); html('<div class="empty-state">Trade not found.</div>'); return; }
   setTitle(`${t.symbol} · ${t.side}`);
@@ -560,6 +592,7 @@ function tradeDetail(id) {
     const n = { pattern: v('pattern'), stop: v('stop').replace(',', '.'), target: v('target').replace(',', '.'), locate: opt('locate'), borrow: opt('borrow'), notes: document.getElementById('notes').value,
       checks, mistakes: [...document.querySelectorAll('#mistakes .chip.on')].map((c) => c.dataset.v), grade: document.querySelector('#grade .chip.on')?.dataset.v || '',
       plan: document.querySelector('#plan .chip.on')?.dataset.v || '' };
+    if (state.tags[t.id]?.reviewed) n.reviewed = true;
     state.tags[t.id] = n;
     if (!wasReviewed && planStatus(t) != null) G.logActivity(state.settings, 'review');
     await save();
@@ -611,6 +644,34 @@ function tradeDetail(id) {
     location.hash = '#trades';
   };
   mountReplay(document.getElementById('replay-slot'), t, new Proxy({}, { get: (_, k) => state.tags[t.id]?.[k] }), state.settings, save, { bleed: true });
+  if (params?.get('review')) reviewBar(t);
+}
+
+function reviewBar(t) {
+  let rq; try { rq = JSON.parse(sessionStorage.getItem('rq')); } catch { rq = null; }
+  if (!rq || !rq.ids.includes(t.id)) return;
+  const i = rq.ids.indexOf(t.id), n = rq.ids.length, last = i === n - 1;
+  view.insertAdjacentHTML('beforeend', `<div class="review-bar" role="region" aria-label="Review mode">
+    <div class="rb-prog"><b>Review ${i + 1} of ${n}</b><div class="rb-dots">${rq.ids.map((_, k) => `<i class="${k < i ? 'd' : k === i ? 'c' : ''}"></i>`).join('')}</div></div>
+    <button class="btn secondary" id="rb-skip" type="button">Skip</button>
+    <button class="btn primary" id="rb-next" type="button">${last ? 'Finish' : 'Done · next'}</button></div>`);
+  document.body.classList.add('reviewing');
+  const go = async (done) => {
+    if (done) { state.tags[t.id] = { ...(state.tags[t.id] || {}), reviewed: true }; rq.done++; await save(); }
+    sessionStorage.setItem('rq', JSON.stringify(rq));
+    if (last) { sessionStorage.removeItem('rq'); location.hash = '#trades'; toast(rq.done ? `${rq.done} trade${rq.done > 1 ? 's' : ''} reviewed. Nice work.` : 'Review closed'); }
+    else location.hash = '#trade/' + encodeURIComponent(rq.ids[i + 1]) + '?review=1';
+  };
+  document.getElementById('rb-skip').onclick = () => go(false);
+  document.getElementById('rb-next').onclick = () => go(true);
+}
+
+function toast(msg) {
+  const el = document.createElement('div');
+  el.className = 'toast'; el.setAttribute('role', 'status'); el.textContent = msg;
+  document.body.appendChild(el);
+  requestAnimationFrame(() => el.classList.add('in'));
+  setTimeout(() => { el.classList.remove('in'); setTimeout(() => el.remove(), 300); }, 2600);
 }
 
 // ---------- More ----------
@@ -1607,12 +1668,12 @@ function simView(id, params) {
 
 // The single most useful next action, not a list.
 function nextStep() {
-  const unrev = trades.filter((t) => !t.open && planStatus(t) == null).length;
+  const unrev = trades.filter(needsReview).length;
   const focus = focusPattern();
   const ex = focus ? state.library.filter((e) => e.pattern === focus).length : 0;
   let n = null;
   if (!state.settings.patterns.length) n = ['#playbook', 'Create your first pattern', 'Your playbook starts here'];
-  else if (unrev) n = ['#trades?unreviewed=1', `Review ${unrev} trade${unrev > 1 ? 's' : ''}`, 'Pattern and plan respected, while it is fresh'];
+  else if (unrev) n = ['#review', unrev > 5 ? `Review 5 of ${unrev} trades` : `Review ${unrev} trade${unrev > 1 ? 's' : ''}`, 'Pattern and plan respected, while it is fresh'];
   else if (!focus) n = ['#playbook', 'Choose your focus pattern', 'Master one setup before adding another'];
   else if (!(pbRules(focus).criteria || []).length) n = ['#pb/' + encodeURIComponent(focus), `Write the rules of ${focus}`, 'They become the checklist on your trades'];
   else if (ex < 10) n = ['#libadd?pattern=' + encodeURIComponent(focus), `Add an example of ${focus}`, `${ex}/10 examples studied`];
