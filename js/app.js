@@ -421,6 +421,8 @@ function openRecap(monday) {
     toast('Image saved');
   };
   paint();
+}
+
 // Automatic insights (js/insights.js). On the Desk: the 3 most useful, new ones
 // first, and the lead rotated daily among the strongest so there is something
 // fresh to read each day. Only statistically solid insights are computed.
