@@ -5,6 +5,7 @@ import { mountReplay, prefetchAll, getKeys, setKeys, fetchBars } from './replay.
 import * as Sync from './sync.js';
 import { runIntro } from './intro.js';
 import * as G from './game.js';
+import { computeInsights, MIN_TRADES as INSIGHT_MIN } from './insights.js';
 
 // ---------- State ----------
 
@@ -235,8 +236,9 @@ function journal(_, params) {
   const tab = (params && params.get('v')) || 'overview';
   html(`<div class="seg seg-wide" id="jtabs">${[['overview', 'Overview'], ['insights', 'Insights']].map(([k, l]) => `<a href="#journal?v=${k}" class="${k === tab ? 'on' : ''}">${l}</a>`).join('')}</div>`);
   if (!trades.length) { nextStep(); return emptyState(); }
-  if (tab === 'insights') { detailStats(); return insights(); }
+  if (tab === 'insights') { insightCard(); detailStats(); return insights(); }
   dash();
+  insightCard(3);
   bestPattern();
   nextStep();
   calendar(true);
@@ -342,6 +344,45 @@ function bestPattern() {
     <div class="grow"><div class="small muted">Best pattern</div><div class="t">${esc(patternLabel(best.p))}</div></div>
     <div style="text-align:right"><div class="t ${cls(best.st.total)}">${money(best.st.total)}</div><div class="small muted">${pct(best.st.winRate)} · ${best.st.count} trades</div></div>
     <span class="chev">›</span></a>`);
+}
+
+// Automatic insights (js/insights.js). On the Desk: the 3 most useful, new ones
+// first, and the lead rotated daily among the strongest so there is something
+// fresh to read each day. Only statistically solid insights are computed.
+function insightCard(limit) {
+  const list = filtered();
+  const month = isoDate(new Date()).slice(0, 8) + '01';
+  const all = computeInsights({ trades: list, monthTrades: trades.filter((t) => t.date >= month && inAccount(t)), tags: state.tags, planStatus });
+  const today = isoDate(new Date());
+  let seen = {};
+  try { seen = JSON.parse(localStorage.getItem('insSeen') || '{}'); } catch {}
+  for (const x of all) { if (!seen[x.id]) seen[x.id] = today; x.isNew = seen[x.id] === today; }
+  try { localStorage.setItem('insSeen', JSON.stringify(seen)); } catch {}
+  let shown = all;
+  if (limit) {
+    const top = all.slice(0, 5), k = top.length ? Math.floor(Date.parse(today) / 864e5) % top.length : 0;
+    const rotated = top.slice(k).concat(top.slice(0, k), all.slice(5));
+    shown = rotated.filter((x) => x.isNew).concat(rotated.filter((x) => !x.isNew)).slice(0, limit);
+  }
+  const closed = list.filter((t) => !t.open).length;
+  if (!shown.length) {
+    if (limit && closed >= INSIGHT_MIN) return; // enough data, nothing solid to say: stay quiet
+    html(`<div class="card ins-card"><div class="ins-top"><span class="ins-k">Insights</span></div>
+      <p class="small muted" style="margin:6px 0 0">${closed < INSIGHT_MIN
+        ? `Patterns in your results show up here once you have ${INSIGHT_MIN} closed trades in this period (${closed} so far).`
+        : 'Nothing stands out yet. An insight only appears when the gap is too large to be luck.'}</p>
+      ${closed < INSIGHT_MIN ? `<div class="ins-prog"><i style="width:${Math.round((closed / INSIGHT_MIN) * 100)}%"></i></div>` : ''}</div>`);
+    return;
+  }
+  const row = (x) => {
+    const inner = `<span class="ins-dot ${x.tone}"></span><div class="grow"><div class="ins-t">${esc(x.title)}${x.isNew ? ' <span class="ins-new">New</span>' : ''}</div><div class="small muted">${esc(x.detail)}</div></div>`;
+    return x.pattern ? `<a class="ins-row" href="#pb/${encodeURIComponent(x.pattern)}">${inner}<span class="chev">›</span></a>` : `<div class="ins-row">${inner}</div>`;
+  };
+  html(`<section class="card ins-card">
+    <div class="ins-top"><span class="ins-k">Insights</span>${limit && all.length > shown.length ? `<a class="small" href="#journal?v=insights">All ${all.length} ›</a>` : ''}</div>
+    ${shown.map(row).join('')}
+    ${limit ? '' : `<p class="small muted ins-foot">Only differences too large to be luck are shown (based on ${closed} closed trades). Each line gives its sample size.</p>`}
+  </section>`);
 }
 
 // Community: the shared part of the app arrives in a later version.
