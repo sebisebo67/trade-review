@@ -609,3 +609,19 @@ body.reviewing { padding-bottom: calc(170px + var(--safe-b)); }
 .hr .bar i.p { background: var(--pos-fill); } .hr .bar i.n { background: var(--neg-fill); }
 .hr span:last-child { text-align: right; }
 .mist .chip { min-height: 28px; padding: 4px 10px; font-size: 12px; margin: 0 6px 6px 0; display: inline-flex; }
+
+/* ---------- Automatic insights ---------- */
+.ins-card { padding: 14px 16px 6px; }
+.ins-top { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 2px; }
+.ins-k { font-size: 10.5px; letter-spacing: 1.4px; text-transform: uppercase; color: var(--accent-text); }
+.ins-row { display: flex; align-items: flex-start; gap: 11px; padding: 10px 0; color: inherit; }
+.ins-row + .ins-row { border-top: 1px solid var(--hair); }
+.ins-row .grow { flex: 1; min-width: 0; }
+.ins-row .chev { color: var(--ink-3); align-self: center; }
+.ins-t { font-size: 14.5px; font-weight: 500; line-height: 1.35; margin-bottom: 2px; }
+.ins-dot { width: 7px; height: 7px; border-radius: 50%; margin-top: 7px; flex: none; background: var(--ink-3); }
+.ins-dot.pos { background: var(--pos); } .ins-dot.neg { background: var(--neg); }
+.ins-new { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: .6px; color: var(--accent-text); background: color-mix(in srgb, var(--accent) 16%, transparent); padding: 1px 6px; border-radius: 6px; vertical-align: 1px; margin-left: 4px; }
+.ins-prog { height: 3px; border-radius: 2px; background: var(--hair); margin: 10px 0 10px; overflow: hidden; }
+.ins-prog i { display: block; height: 100%; background: var(--accent); }
+.ins-foot { margin: 4px 0 10px; }
