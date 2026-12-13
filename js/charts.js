@@ -20,34 +20,38 @@ const shortMoney = (v) => {
   return (v < 0 ? '−$' : '$') + s;
 };
 
-// minimal: no axes or grid, a smooth line and a soft fill (used for the Desk hero).
-export function lineChart(el, pts, { xLabel, tip, onTap, minimal, color = 'var(--line)', zero = true, drawdown = false }) {
+// minimal: no axes or grid, a line and a soft fill (used for the Desk hero).
+// baseline: value drawn as a dashed reference line (e.g. the starting balance)
+// and always kept in view. minSpan: smallest $ range of the y-axis, so a small
+// move on a large account doesn't fill the whole height and look dramatic.
+export function lineChart(el, pts, { xLabel, tip, onTap, minimal, color = 'var(--line)', zero = true, drawdown = false, baseline = null, minSpan = 0 }) {
   const W = Math.max(300, el.clientWidth || 340);
   const H = minimal ? 104 : Math.round(Math.min(320, Math.max(200, W * 0.5)));
   const m = minimal ? { l: 16, r: 16, t: 10, b: 4 } : { l: 48, r: 12, t: 10, b: 24 };
   const ys = zero ? pts.map((p) => p.y).concat(0) : pts.map((p) => p.y);
   const ticks = niceTicks(Math.min(...ys), Math.max(...ys));
   let y0 = ticks[0], y1 = ticks[ticks.length - 1];
-  if (!zero && minimal) { const lo = Math.min(...ys), hi = Math.max(...ys), pad = (hi - lo || Math.abs(hi) * 0.01 || 1) * 0.08; y0 = lo - pad; y1 = hi + pad; }
+  if (minimal) {
+    const vs = baseline == null ? ys : ys.concat(baseline);
+    let lo = Math.min(...vs), hi = Math.max(...vs);
+    const extra = Math.max(0, minSpan - (hi - lo));
+    // Extra room goes mostly on the side the curve is heading, so the start stays low when up.
+    const up = baseline == null || pts[pts.length - 1].y >= baseline;
+    lo -= extra * (up ? 0.25 : 0.75); hi += extra * (up ? 0.75 : 0.25);
+    const pad = (hi - lo || Math.abs(hi) * 0.01 || 1) * 0.08;
+    y0 = lo - pad; y1 = hi + pad;
+  }
   const n = pts.length;
   const X = (i) => m.l + (n === 1 ? (W - m.l - m.r) / 2 : (i / (n - 1)) * (W - m.l - m.r));
   const Y = (v) => m.t + (1 - (v - y0) / (y1 - y0)) * (H - m.t - m.b);
-  let path = pts.map((p, i) => `${i ? 'L' : 'M'}${X(i).toFixed(1)},${Y(p.y).toFixed(1)}`).join('');
-  if (minimal && n > 2) { // Catmull-Rom to Bezier: a smooth curve through every point
-    const P = pts.map((p, i) => [X(i), Y(p.y)]);
-    path = `M${P[0][0].toFixed(1)},${P[0][1].toFixed(1)}`;
-    for (let i = 0; i < n - 1; i++) {
-      const p0 = P[i - 1] || P[i], p1 = P[i], p2 = P[i + 1], p3 = P[i + 2] || p2;
-      path += `C${(p1[0] + (p2[0] - p0[0]) / 6).toFixed(1)},${(p1[1] + (p2[1] - p0[1]) / 6).toFixed(1)} ${(p2[0] - (p3[0] - p1[0]) / 6).toFixed(1)},${(p2[1] - (p3[1] - p1[1]) / 6).toFixed(1)} ${p2[0].toFixed(1)},${p2[1].toFixed(1)}`;
-    }
-  }
+  const path = pts.map((p, i) => `${i ? 'L' : 'M'}${X(i).toFixed(1)},${Y(p.y).toFixed(1)}`).join('');
   const base = minimal ? H : Y(0);
   const area = `${path}L${X(n - 1).toFixed(1)},${base.toFixed(1)}L${X(0).toFixed(1)},${base.toFixed(1)}Z`;
   let dd = '';
   if (drawdown && n > 1) { // shade the gap between the running peak and the curve
     let peak = -Infinity; const top = [], bot = [];
     pts.forEach((p, i) => { peak = Math.max(peak, p.y); top.push(`${X(i).toFixed(1)},${Y(peak).toFixed(1)}`); bot.push(`${X(i).toFixed(1)},${Y(p.y).toFixed(1)}`); });
-    dd = `<polygon points="${top.join(' ')} ${bot.reverse().join(' ')}" fill="var(--neg-fill)" fill-opacity=".22"/>`;
+    dd = `<polygon points="${top.join(' ')} ${bot.reverse().join(' ')}" fill="var(--neg-fill)" fill-opacity=".12"/>`;
   }
   const xt = [];
   const k = Math.min(n, Math.max(2, Math.floor(W / 90)));
@@ -59,6 +63,7 @@ export function lineChart(el, pts, { xLabel, tip, onTap, minimal, color = 'var(-
     ${minimal ? '' : ticks.map((t) => `<line x1="${m.l}" x2="${W - m.r}" y1="${Y(t)}" y2="${Y(t)}" stroke="var(${t === 0 ? '--axis' : '--grid'})" stroke-width="1"/><text x="${m.l - 6}" y="${Y(t) + 4}" text-anchor="end">${shortMoney(t)}</text>`).join('')}
     ${minimal ? '' : [...new Set(xt)].map((i) => `<text x="${X(i)}" y="${H - 6}" text-anchor="${i === 0 ? 'start' : i === n - 1 ? 'end' : 'middle'}">${xLabel(pts[i])}</text>`).join('')}
     <path d="${area}" fill="url(#eqfill${gid})"/>${dd}
+    ${baseline != null ? `<line x1="${m.l}" x2="${W - m.r}" y1="${Y(baseline).toFixed(1)}" y2="${Y(baseline).toFixed(1)}" stroke="var(--axis)" stroke-dasharray="3 4" stroke-width="1"/>` : ''}
     <path d="${path}" fill="none" stroke="${color}" stroke-width="${minimal ? 1.6 : 2}" stroke-linejoin="round" stroke-linecap="round"/>
     ${minimal ? `<circle cx="${X(n - 1)}" cy="${Y(last.y)}" r="7" fill="${color}" fill-opacity=".18"/>` : ''}<circle cx="${X(n - 1)}" cy="${Y(last.y)}" r="${minimal ? 3 : 4}" fill="${color}" stroke="var(--surface)" stroke-width="${minimal ? 0 : 2}"/>
     <g class="hover" style="display:none"><line class="vx" y1="${m.t}" y2="${H - m.b}" stroke="var(--axis)" stroke-dasharray="3 3"/><circle class="dot" r="5" fill="${color}" stroke="var(--surface)" stroke-width="2"/></g>
