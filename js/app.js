@@ -324,6 +324,9 @@ function dash() {
     const fmtY = (v) => (eqMode ? '$' + v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : money(v));
     lineChart(eq, pts, {
       minimal: true,
+      // Straight segments, a dashed line at the start, and a y-axis at least 10% of
+      // the starting balance tall: a 1% dip stays a small dip.
+      baseline: base, minSpan: startBal > 0 ? startBal * 0.1 : 0,
       ...(eqMode ? { color: 'var(--ink)', zero: false, drawdown: true } : {}),
       xLabel: (p) => p.label.slice(5, 10),
       tip: (p) => (p.start
