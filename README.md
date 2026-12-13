@@ -6,6 +6,7 @@ An offline-first trade journal for iPhone and iPad (installable web app).
 - Fills are combined into round-trip trades (scale-ins, partial exits, flips).
 - Tag each trade with a pattern, stop and target; stats per pattern and overall: win rate, avg $ P/L, planned R:R, realized R, profit factor.
 - Equity curve, daily P/L calendar.
+- Weekly recap: a shareable image of the week (win rate, R, best pattern, discipline), as an Instagram post or story, with an option to hide dollar amounts.
 - Chart of the trade day with bar replay (1/2/5-min bars from Alpaca's free market data API, cached for offline), plus a link to the ticker on TradingView.
 - Data lives on the device (IndexedDB) and works offline. Optional cloud sync between devices through your own free Firebase project: see SYNC-SETUP.md. Backup/restore via a JSON file.
 
