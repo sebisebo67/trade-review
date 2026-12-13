@@ -1237,7 +1237,6 @@ function libDetail(id) {
     <div class="t-actions">
       <a class="btn primary" href="#sim/${encodeURIComponent(e.id)}">Simulate this day</a>
       <a class="btn secondary" href="${C.tradingViewUrl(fake)}" target="_blank" rel="noopener">TradingView ↗</a>
-      ${e.pattern ? `<button class="btn secondary" id="lcover" type="button">${e.cover ? '★ Cover of this pattern' : '☆ Use as pattern cover'}</button>` : ''}
     </div>
     ${simHistory((x) => x.libId === e.id) ? `<div class="card">${simHistory((x) => x.libId === e.id)}</div>` : ''}
     ${tr.length ? `<h4 class="label sec">Your trades that day</h4><div class="list">${tr.map(tradeRow).join('')}</div>` : ''}
@@ -1262,13 +1261,6 @@ function libDetail(id) {
     state.library = state.library.filter((x) => x.id !== e.id);
     await save();
     location.hash = '#playbook';
-  };
-  const lc = document.getElementById('lcover');
-  if (lc) lc.onclick = async () => {
-    const on = !e.cover;
-    for (const x of state.library) if (x.pattern === e.pattern) delete x.cover;
-    if (on) e.cover = true;
-    await save(); keepScroll = true; route();
   };
   mountReplay(document.getElementById('replay-slot'), tr.length === 1 ? tr[0] : fake, tr.length === 1 ? new Proxy({}, { get: (_, k) => state.tags[tr[0].id]?.[k] }) : {}, state.settings, save, { bleed: true });
 }
@@ -1355,40 +1347,6 @@ function spark(trs) {
   return `<svg class="spark" viewBox="0 0 ${W} ${H}" aria-hidden="true"><line x1="0" x2="${W}" y1="${(H - 2 - ((0 - lo) / r) * (H - 4)).toFixed(1)}" y2="${(H - 2 - ((0 - lo) / r) * (H - 4)).toFixed(1)}" stroke="var(--axis)" stroke-dasharray="2 3"/><path d="${d}" fill="none" stroke="${col}" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/></svg>`;
 }
 
-// ---------- Chart thumbnails (the regular session of a day, from the chart cache) ----------
-const etParts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
-function sessionCloses(bars, date) {
-  const out = [];
-  for (const b of bars) {
-    const p = Object.fromEntries(etParts.formatToParts(new Date(b.t)).map((x) => [x.type, x.value]));
-    const d = `${p.year}-${p.month}-${p.day}`, m = (+p.hour % 24) * 60 + +p.minute;
-    if (d === date && m >= 570 && m < 960) out.push(b);
-  }
-  return out;
-}
-function thumbSvg(bars) {
-  if (bars.length < 3) return '';
-  const lo = Math.min(...bars.map((b) => b.l)), hi = Math.max(...bars.map((b) => b.h)), W = 160, H = 64, pad = 4;
-  const x = (i) => (i / (bars.length - 1)) * W, y = (v) => pad + (H - 2 * pad) * (1 - (v - lo) / (hi - lo || 1));
-  const pts = bars.map((b, i) => `${x(i).toFixed(1)},${y(b.c).toFixed(1)}`).join(' ');
-  const up = bars[bars.length - 1].c >= bars[0].o, col = up ? 'var(--pos-fill)' : 'var(--neg-fill)', id = 'tg' + Math.random().toString(36).slice(2, 7);
-  return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${col}" stop-opacity=".28"/><stop offset="1" stop-color="${col}" stop-opacity="0"/></linearGradient></defs>
-    <polygon points="0,${H} ${pts} ${W},${H}" fill="url(#${id})"/><polyline points="${pts}" fill="none" stroke="${col}" stroke-width="1.6" vector-effect="non-scaling-stroke" stroke-linejoin="round"/></svg>`;
-}
-const thumbHolder = (e) => (e ? `<div class="thumb" data-s="${esc(e.symbol)}" data-d="${e.date}"><span class="thumb-ph"></span></div>` : '<div class="thumb empty"><span>No chart yet</span></div>');
-async function paintThumbs() {
-  for (const el of [...document.querySelectorAll('.thumb[data-s]:not(.done)')]) {
-    el.classList.add('done');
-    try {
-      const d = await fetchBars(el.dataset.s, el.dataset.d, '5');
-      const svg = thumbSvg(sessionCloses(d.bars, el.dataset.d));
-      if (svg && document.body.contains(el)) el.innerHTML = svg;
-    } catch { el.classList.add('fail'); }
-  }
-}
-// The example that represents a pattern: the one you starred, else the most recent.
-const coverOf = (exs) => exs.find((e) => e.cover) || exs.slice().sort((a, b) => (a.date < b.date ? 1 : -1))[0];
-
 function newPatternSheet() {
   const P = state.settings.patterns;
   const sh = sheetOpen(`<h3 style="margin:0 0 6px">New pattern</h3><p class="small muted" style="margin:0 0 12px">Name the setup. Then collect charts of it and practise on them.</p>
@@ -1438,7 +1396,6 @@ function playbook() {
       <a class="pc-top" href="#pb/${encodeURIComponent(key)}">
         <div class="pc-txt"><div class="pc-name">${key === fp ? '<span class="focus-tag">Focus</span>' : ''}${esc(key)}</div>
         <div class="pc-meta">${hasRules ? `<span>${hasRules} rule${hasRules > 1 ? 's' : ''}</span>` : '<span class="warn-t">No rules yet</span>'}${st.count ? `<span class="edge ${edge.cls}">${edge.text}</span>` : ''}</div></div>
-        ${thumbHolder(coverOf(exs))}
       </a>
       <div class="pc-stats">
         <div><div class="k">Charts</div><div class="v">${exs.length}</div></div>
@@ -1456,7 +1413,6 @@ function playbook() {
     ${imp.count ? `<a class="card lib-link" href="#pb/${C.IMPULSE}"><div><div class="k">Off-plan / impulse</div><b class="${cls(imp.total)}">${money(imp.total)}</b> <span class="muted small">· ${imp.count} trades · win ${pct(imp.winRate)}</span></div><span class="chev">›</span></a>` : ''}`);
   document.getElementById('npbtn').onclick = newPatternSheet;
   bindSwipeDelete();
-  paintThumbs();
 }
 
 // Swipe a pattern card to the left to reveal a delete button.
@@ -1513,15 +1469,14 @@ function pbDetail(key, params) {
   const broken = list.filter((t) => planStatus(t) === 'broken');
   const sf = C.summarize(followed, state.tags), sb = C.summarize(broken, state.tags);
   const ex = state.library.filter((e) => matchesPattern(e.pattern, key, isGroup)).sort((a, b) => (a.date < b.date ? 1 : -1));
-  const cover = coverOf(ex);
   const sims = state.sims.filter((x) => matchesPattern(x.pattern, key, isGroup)).sort((a, b) => (a.created < b.created ? 1 : -1));
   const simTot = sims.reduce((a, x) => a + x.pnl, 0), simWins = sims.filter((x) => x.pnl > 0).length;
   const simRs = sims.filter((x) => x.r != null);
   const impulse = key === C.IMPULSE;
   const isFocus = key === focusPattern();
   const simsOf = (e) => state.sims.filter((x) => x.libId === e.id);
-  const exCard = (e) => { const n = simsOf(e).length; return `<a class="ex-tile" href="#lib/${encodeURIComponent(e.id)}">${thumbHolder(e)}
-    <div class="ex-info"><div><b>${esc(e.symbol)}</b>${e.cover ? ' <span class="star" title="Cover">★</span>' : ''}</div><div class="ex-date">${fmtDate(e.date)}</div>${e.pattern !== key ? `<div class="ex-sub">${esc(patternLabel(e.pattern))}</div>` : ''}</div>
+  const exCard = (e) => { const n = simsOf(e).length; return `<a class="ex-tile" href="#lib/${encodeURIComponent(e.id)}">
+    <div class="ex-info"><div><b>${esc(e.symbol)}</b></div><div class="ex-date">${fmtDate(e.date)}</div>${e.pattern !== key ? `<div class="ex-sub">${esc(patternLabel(e.pattern))}</div>` : ''}</div>
     ${n ? `<span class="ex-badge">${n} sim${n > 1 ? 's' : ''}</span>` : ''}</a>`; };
   // Real trades of this pattern that are not in the library yet: the best ones make good examples.
   const inLib = new Set(state.library.map((e) => e.symbol + '|' + e.date));
@@ -1585,7 +1540,6 @@ function pbDetail(key, params) {
       ${topMist.length ? `<div class="mist"><div class="k">Mistakes that come back</div>${topMist.map(([m, n]) => `<span class="chip on bad">${esc(m)} · ${n}</span>`).join('')}</div>` : ''}
     </div>` : '<div class="card small muted">No real trade with this pattern in this period. That is fine: the playbook is for charts and practice. Your trade stats appear here once you trade it.</div>'}
     ${g ? `<div class="pb-manage"><button class="link-btn" id="pren">Rename</button><span class="dot"></span><button class="link-btn neg" id="pdel">Delete pattern</button></div><div class="small neg" id="pmsg" style="text-align:center"></div>` : ''}`);
-  paintThumbs();
   document.querySelectorAll('.sugg [data-add]').forEach((b) => b.onclick = async () => {
     const t = trades.find((x) => x.id === b.dataset.add); if (!t) return;
     state.library.push({ id: 'l' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), symbol: t.symbol, date: t.date, exchange: t.exchange || '', pattern: state.tags[t.id]?.pattern || key, notes: '', created: new Date().toISOString() });
