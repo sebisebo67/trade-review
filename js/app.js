@@ -5,6 +5,7 @@ import { mountReplay, prefetchAll, getKeys, setKeys, fetchBars } from './replay.
 import * as Sync from './sync.js';
 import { runIntro } from './intro.js';
 import * as G from './game.js';
+import * as Recap from './recap.js';
 
 // ---------- State ----------
 
@@ -238,6 +239,7 @@ function journal(_, params) {
   if (tab === 'insights') { detailStats(); return insights(); }
   dash();
   bestPattern();
+  recapCard();
   nextStep();
   calendar(true);
 }
@@ -342,6 +344,81 @@ function bestPattern() {
     <div class="grow"><div class="small muted">Best pattern</div><div class="t">${esc(patternLabel(best.p))}</div></div>
     <div style="text-align:right"><div class="t ${cls(best.st.total)}">${money(best.st.total)}</div><div class="small muted">${pct(best.st.winRate)} · ${best.st.count} trades</div></div>
     <span class="chev">›</span></a>`);
+}
+
+// ---------- Weekly recap (shareable image) ----------
+
+// The week to show first: this week if it has closed trades, otherwise the last one that does.
+const recapWeeks = () => Recap.tradedWeeks(trades.filter(inAccount));
+const recapOf = (monday) => Recap.weekRecap(trades.filter(inAccount), state.tags, monday, { planStatus, accountSize: state.settings.accountSize });
+
+function recapCard() {
+  const weeks = recapWeeks();
+  if (!weeks.length) return;
+  const monday = weeks[weeks.length - 1];
+  const rc = recapOf(monday);
+  const thisWeek = monday === Recap.weekStart(isoDate(new Date()));
+  html(`<button type="button" class="card recap-card" id="recapbtn">
+    <span class="recap-ico"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3.5" width="16" height="17" rx="3"/><path d="M8 16v-3M12 16V9M16 16v-5"/></svg></span>
+    <span class="grow"><span class="small muted">${thisWeek ? 'This week' : 'Last traded week'} · ${esc(Recap.weekLabel(rc))}</span><b>Weekly recap</b></span>
+    <span class="recap-mini"><span class="${cls(rc.stats.total)}">${money(rc.stats.total)}</span><span class="small muted">${pct(rc.stats.winRate)} · ${rc.trades} trade${rc.trades === 1 ? '' : 's'}</span></span>
+    <span class="chev">›</span></button>`);
+  document.getElementById('recapbtn').onclick = () => openRecap(monday);
+}
+
+function openRecap(monday) {
+  const weeks = recapWeeks();
+  let i = Math.max(0, weeks.indexOf(monday));
+  let format = localStorage.getItem('recapFormat') === 'story' ? 'story' : 'post';
+  let hide = localStorage.getItem('recapHide') === '1';
+  let file = null;
+  const s = sheetOpen(`<div class="row between recap-head"><button type="button" class="icon-btn" id="rprev" aria-label="Previous week">‹</button>
+      <h3 class="sheet-h" id="rtitle" style="margin:0;text-align:center"></h3><button type="button" class="icon-btn" id="rnext" aria-label="Next week">›</button></div>
+    <div class="recap-preview"><canvas id="rcanvas" aria-label="Weekly recap image"></canvas></div>
+    <div class="recap-opts">
+      <div class="mini-seg" id="rformat" role="tablist"><button data-f="post" role="tab">Post 4:5</button><button data-f="story" role="tab">Story 9:16</button></div>
+      <label class="recap-hide"><input type="checkbox" id="rhide"> Hide $ amounts</label>
+    </div>
+    <p class="small muted" id="rnote" style="margin:4px 2px 12px"></p>
+    <button class="primary" style="width:100%" id="rshare">Share image</button>`);
+  s.el.querySelector('.sheet-card').setAttribute('aria-label', 'Weekly recap');
+  s.el.querySelector('.sheet-card').classList.add('recap-sheet');
+  const cv = s.el.querySelector('#rcanvas');
+  const fontsReady = Promise.all([`600 40px 'Space Grotesk'`, `400 20px 'Inter'`, `600 20px 'Inter'`].map((f) => document.fonts.load(f))).catch(() => {});
+  const paint = async () => {
+    await fontsReady;
+    const rc = recapOf(weeks[i]);
+    s.el.querySelector('#rtitle').textContent = `Week ${rc.week.week} · ${Recap.weekLabel(rc).replace(/, \d{4}$/, '')}`;
+    s.el.querySelector('#rprev').disabled = i <= 0;
+    s.el.querySelector('#rnext').disabled = i >= weeks.length - 1;
+    s.el.querySelectorAll('#rformat button').forEach((b) => { b.classList.toggle('on', b.dataset.f === format); b.setAttribute('aria-selected', b.dataset.f === format); });
+    s.el.querySelector('#rhide').checked = hide;
+    cv.classList.toggle('story', format === 'story');
+    Recap.drawRecap(cv, rc, { hideMoney: hide, theme: isDark() ? 'dark' : 'light', format });
+    const noR = hide && rc.totalR == null;
+    s.el.querySelector('#rnote').textContent = hide
+      ? (noR ? 'No dollar amount on the image. Add stops to your trades to show the result in R.' : 'No dollar amount on the image: results are shown in R.')
+      : 'The image shows your dollar results. Tick “Hide $ amounts” to share it without them.';
+    // Build the file now, so Share runs straight from the tap (iOS needs that).
+    file = null;
+    const blob = await new Promise((r) => cv.toBlob(r, 'image/png'));
+    file = new File([blob], `trade-review-week-${rc.week.year}-W${String(rc.week.week).padStart(2, '0')}.png`, { type: 'image/png' });
+  };
+  s.el.querySelector('#rprev').onclick = () => { if (i > 0) { i--; paint(); } };
+  s.el.querySelector('#rnext').onclick = () => { if (i < weeks.length - 1) { i++; paint(); } };
+  s.el.querySelector('#rformat').onclick = (e) => { const b = e.target.closest('button'); if (!b) return; format = b.dataset.f; localStorage.setItem('recapFormat', format); paint(); };
+  s.el.querySelector('#rhide').onchange = (e) => { hide = e.target.checked; localStorage.setItem('recapHide', hide ? '1' : '0'); paint(); };
+  s.el.querySelector('#rshare').onclick = async () => {
+    if (!file) return;
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      try { await navigator.share({ files: [file] }); return; } catch (e) { if (e.name === 'AbortError') return; }
+    }
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(file); a.download = file.name; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    toast('Image saved');
+  };
+  paint();
 }
 
 // Community: the shared part of the app arrives in a later version.

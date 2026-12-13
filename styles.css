@@ -617,3 +617,21 @@ body.reviewing { padding-bottom: calc(170px + var(--safe-b)); }
 .hr .bar i.p { background: var(--pos-fill); } .hr .bar i.n { background: var(--neg-fill); }
 .hr span:last-child { text-align: right; }
 .mist .chip { min-height: 28px; padding: 4px 10px; font-size: 12px; margin: 0 6px 6px 0; display: inline-flex; }
+
+/* ---------- Weekly recap ---------- */
+.recap-card { display: flex; align-items: center; gap: 12px; width: 100%; padding: 13px 16px; border-radius: var(--radius); text-align: left; font-weight: 400; min-height: 0; color: var(--ink); }
+.recap-card .recap-ico { width: 20px; height: 20px; color: var(--accent-text); flex: none; }
+.recap-card .recap-ico svg { width: 20px; height: 20px; display: block; }
+.recap-card .grow { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.recap-card b { font-size: 15px; font-weight: 500; }
+.recap-card .recap-mini { display: flex; flex-direction: column; align-items: flex-end; font-weight: 500; }
+.recap-card .chev { color: var(--ink-3); }
+.recap-sheet { max-height: calc(100vh - 24px - var(--safe-t)); overflow-y: auto; }
+.recap-head { flex-wrap: nowrap; gap: 8px; margin-bottom: 10px; }
+.recap-head .icon-btn { font-size: 26px; line-height: 1; color: var(--ink); }
+.recap-head .icon-btn:disabled { opacity: .25; }
+.recap-preview { display: flex; justify-content: center; }
+.recap-preview canvas { display: block; width: auto; max-width: 100%; height: min(52vh, 460px); border-radius: 16px; box-shadow: 0 8px 26px rgba(0,0,0,.3); }
+.recap-opts { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin: 14px 2px 4px; }
+.recap-hide { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; color: var(--ink); margin: 0; }
+.recap-hide input { width: 20px; height: 20px; margin: 0; accent-color: var(--accent); }
