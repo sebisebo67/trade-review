@@ -564,9 +564,10 @@ function tradeDetail(id, params) {
         <label>Target price<input id="target" inputmode="decimal" value="${esc(tag.target ?? '')}" placeholder="e.g. ${num(t.side === 'short' ? t.entryPrice * 0.9 : t.entryPrice * 1.1, 2)}"></label>
       </div>
       ${t.side === 'short' ? `<div class="two">
-        <label>Locate cost ($ total)<input id="locate" inputmode="decimal" value="${esc(tag.locate ?? '')}" placeholder="estimate ${num(t.qty * { ...C.DEFAULT_FEES, ...(state.settings.fees || {}) }.locatePerShare, 2)}"></label>
+        <label>Locate cost from your broker ($ total)<input id="locate" inputmode="decimal" value="${esc(tag.locate ?? '')}" placeholder="${t.costs.locateShared ? 'counted once per day' : `estimate ${num(t.costs.locate, 2)}`}"></label>
         <label>Borrow fee ($ total)<input id="borrow" inputmode="decimal" value="${esc(tag.borrow ?? '')}" placeholder="${t.costs.nights ? 'estimate by rate' : 'day trade: 0'}"></label>
-      </div>` : ''}
+      </div>
+      <div class="small muted" style="margin-top:-4px">Enter what your broker charged to replace the estimate (0 if no locate was needed). One locate covers all your shorts on ${esc(t.symbol)} that day, so enter it on one trade only.</div>` : ''}
       <div><div class="small muted" style="margin-bottom:6px">Plan respected?</div><div class="chips" id="plan">
         <button type="button" class="chip" data-v="yes">✓ Yes</button><button type="button" class="chip" data-v="no">✗ No</button>
         <span class="small muted" id="planauto" style="align-self:center"></span></div></div>
@@ -831,7 +832,7 @@ function showMapping(box, parsed, fileName) {
     <h2>3. Check the columns</h2>
     <p class="small muted">${esc(fileName)} · ${parsed.rows.length} rows. I matched the columns automatically; fix any that look wrong.</p>
     <label>Account<select id="src">${C.IMPORT_SOURCES.map((k) => `<option value="${k}" ${k === source ? 'selected' : ''}>${C.SOURCES[k]}</option>`).join('')}</select></label>
-    <p class="small muted">Paper: the app simulates fees. Live: the app uses only the fees in your file, plus any locate or borrow cost you enter on a trade.</p>
+    <p class="small muted">Paper: the app adds the fees you set in Settings › Fees (none by default). Live: the app uses only the fees in your file, plus any locate or borrow cost you enter on a trade.</p>
     ${C.FIELDS.map((f) => `<label>${f.label}<select data-f="${f.id}">${colOpts(mapping[f.id] ?? -1)}</select></label>`).join('')}
     <label>Fee columns (added together)<div class="small" id="feecols">${parsed.headers.map((h, i) => `<label style="display:inline-flex;gap:4px;margin-right:10px;align-items:center"><input type="checkbox" value="${i}" ${mapping.fees?.includes(i) ? 'checked' : ''} style="min-height:auto;width:auto">${esc(h)}</label>`).join('')}</div></label>
     <div id="preview"></div>
@@ -1255,7 +1256,8 @@ function renderCosts(t) {
       ${row('Broker fees (from import)', c.broker)}
       ${row('Commission', c.commission, 'simulated')}
       ${row('SEC + FINRA TAF', c.regulatory, 'simulated')}
-      ${row('Locate', c.locate, c.locateManual ? 'entered' : 'estimate')}
+      ${row('Locate', c.locate, c.locateManual ? 'entered' : 'estimate, once per ticker per day')}
+      ${c.locateShared ? `<tr><td>Locate <span class="muted small">already counted on another short of ${esc(t.symbol)} that day</span></td><td style="text-align:right">${money(0)}</td></tr>` : ''}
       ${row('Borrow', c.borrow, c.borrowManual ? 'entered' : `estimate, ${c.nights} night${c.nights === 1 ? '' : 's'}`)}
       <tr><td><b>Total</b></td><td style="text-align:right"><b>${money(-c.total)}</b></td></tr>
       <tr><td>Gross P/L</td><td style="text-align:right">${money(t.gross)}</td></tr>
@@ -1266,23 +1268,23 @@ function renderCosts(t) {
 
 function feeEditor(box) {
   const f = { ...C.DEFAULT_FEES, ...(state.settings.fees || {}) };
-  const inp = (id, label, step, suffix = '') => `<label>${label}<input id="fe-${id}" inputmode="decimal" value="${f[id]}" data-k="${id}">${suffix}</label>`;
+  const inp = (id, label) => `<label>${label}<input id="fe-${id}" inputmode="decimal" value="${f[id]}" data-k="${id}"${C.FEE_HINTS[id] ? ` placeholder="${C.FEE_HINTS[id]}"` : ''}></label>`;
   box.innerHTML = `<h2>Fees</h2>
-    <p class="small muted"><b>Paper account:</b> TradingView charges no fees, so the app simulates them: the commission below, SEC and FINRA fees on sells, and locate and borrow estimates on shorts (replaced by the real amount if you enter one on a trade).<br><b>Live account:</b> only the fees from your imported file are used, plus any locate or borrow cost you enter on a trade. Nothing is simulated.</p>
+    <p class="small muted"><b>Paper account:</b> paper platforms charge no fees, so you can simulate your own broker's. Enter its rates below; everything starts at 0, so nothing is simulated until you do. Locate estimates are counted once per ticker per day, and a locate or borrow amount you enter on a trade replaces the estimate.<br><b>Live account:</b> nothing is simulated. The fees in your broker statement are used as they are, plus any locate or borrow cost you enter on a trade.</p>
     <div class="two">${inp('perShare', 'Commission $/share')}${inp('minOrder', 'Minimum $/order')}</div>
     <div class="two">${inp('locatePerShare', 'Locate estimate $/share')}${inp('borrowRate', 'Borrow rate %/year')}</div>
     <div class="two">${inp('secPerMillion', 'SEC fee $ per $1M sold')}${inp('tafPerShare', 'FINRA TAF $/share sold')}</div>
-    <p class="small muted">Set the commission to what your future broker charges. SEC and TAF are the official 2026 rates.</p>
+    <p class="small muted">US stocks in 2026: SEC fee 20.60 per $1M sold, FINRA TAF 0.000195/share sold (max 9.79 per trade). Use your broker's price list for the rest.</p>
     <div class="small muted" id="fe-msg"></div>`;
-  const saveFees = async () => {
-    const n = { ...f };
-    box.querySelectorAll('input[data-k]').forEach((i) => { const v = parseFloat(i.value.replace(',', '.')); if (!isNaN(v)) n[i.dataset.k] = v; });
-    state.settings.fees = n;
+  box.querySelectorAll('input[data-k]').forEach((i) => i.addEventListener('change', async () => {
+    const raw = i.value.trim().replace(',', '.');
+    const v = raw === '' ? 0 : parseFloat(raw);
+    if (isNaN(v) || v < 0) { i.value = f[i.dataset.k]; return; }
+    f[i.dataset.k] = v;
+    if (i.dataset.k === 'tafPerShare' && v > 0 && !f.tafMax) f.tafMax = C.FEE_HINTS.tafMax;
+    state.settings.fees = { ...f };
     await save();
     box.querySelector('#fe-msg').textContent = 'Saved. Stats now use these fees.';
-  };
-  box.querySelectorAll('input').forEach((i) => i.addEventListener('change', () => {
-    saveFees();
   }));
 }
 

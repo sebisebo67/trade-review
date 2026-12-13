@@ -375,19 +375,18 @@ export function tradingViewUrl(t, interval = '1') {
 // ---------- Fees ----------
 // Rates as of 2026: SEC Section 31 $20.60 per $1M of sales (from 2026-04-04),
 // FINRA TAF $0.000195/share sold, max $9.79 per trade.
-export const FEE_PRESETS = {
-  tradezero: { label: 'TradeZero (estimate)', perShare: 0.005, minOrder: 0.99 },
-  cobra: { label: 'Cobra Trading (estimate)', perShare: 0.004, minOrder: 1.0 },
-  none: { label: 'No commission', perShare: 0, minOrder: 0 },
-};
+// Paper-trade fee simulation. Broker-neutral: nothing is simulated until the
+// user enters their own broker's rates in Settings › Fees. Live accounts never
+// get simulated fees: their imported statement already holds what was charged.
 export const DEFAULT_FEES = {
-  paperProfile: 'tradezero',  // how paper trades are simulated
-  perShare: 0.005, minOrder: 0.99,
-  secPerMillion: 20.6, tafPerShare: 0.000195, tafMax: 9.79,
-  locatePerShare: 0.02,       // default locate estimate, $/share (shorts)
-  borrowRate: 30,             // % per year, for shorts held overnight
-  liveEstimates: false,       // live accounts use imported fees only (+ amounts entered by hand)
+  perShare: 0, minOrder: 0,   // commission $/share and minimum $/order
+  secPerMillion: 0,           // SEC Section 31, $ per $1M sold (US 2026: 20.60)
+  tafPerShare: 0, tafMax: 0,  // FINRA TAF on shares sold (US 2026: 0.000195, max 9.79)
+  locatePerShare: 0,          // locate estimate, $/share (shorts, once per ticker per day)
+  borrowRate: 0,              // % per year, for shorts held overnight
 };
+// Reference rates shown as hints only; never applied unless the user types them.
+export const FEE_HINTS = { secPerMillion: 20.6, tafPerShare: 0.000195, tafMax: 9.79 };
 
 const nightsBetween = (a, b) => {
   if (!a || !b) return 0;
@@ -398,7 +397,9 @@ const num0 = (v) => (v === '' || v == null || isNaN(+v) ? null : +v);
 
 // Returns a cost breakdown for a trade. Paper trades get simulated commissions
 // and regulatory fees; live trades keep the broker fees from the import.
-export function tradeCosts(t, tag, cfg) {
+// locateEst (optional): the locate estimate for this trade, when it is shared
+// with other shorts on the same ticker and day (see applyCosts).
+export function tradeCosts(t, tag, cfg, locateEst) {
   const f = { ...DEFAULT_FEES, ...(cfg || {}) };
   const paper = isPaperSource(t.source) || t.account === 'paper';
   const fills = t.fills.length ? t.fills : [
@@ -407,7 +408,6 @@ export function tradeCosts(t, tag, cfg) {
   ];
   const out = { broker: t.fees || 0, commission: 0, regulatory: 0, locate: 0, borrow: 0, simulated: false, nights: 0 };
   if (paper) {
-    out.simulated = true;
     for (const x of fills) {
       if (f.perShare || f.minOrder) out.commission += Math.max(f.minOrder, x.qty * f.perShare);
       if (x.side === 'sell') {
@@ -418,26 +418,48 @@ export function tradeCosts(t, tag, cfg) {
   }
   if (t.side === 'short' && paper) {
     const loc = num0(tag?.locate);
-    out.locate = loc != null ? loc : t.qty * f.locatePerShare;
+    out.locate = loc != null ? loc : locateEst != null ? locateEst : t.qty * f.locatePerShare;
     out.locateManual = loc != null;
     out.nights = nightsBetween(t.entryTime, t.exitTime || null);
     const bor = num0(tag?.borrow);
     out.borrow = bor != null ? bor : (t.entryPrice * t.qty * (f.borrowRate / 100) / 360) * out.nights;
     out.borrowManual = bor != null;
-    if (!out.locateManual || (!out.borrowManual && out.nights)) out.simulated = true;
+
   } else if (t.side === 'short') {
     // live trade, estimates off: only manual values
     out.locate = num0(tag?.locate) || 0;
     out.borrow = num0(tag?.borrow) || 0;
   }
+  out.simulated = paper && (out.commission > 0 || out.regulatory > 0 || (!out.locateManual && out.locate > 0) || (!out.borrowManual && out.borrow > 0));
   out.total = out.broker + out.commission + out.regulatory + out.locate + out.borrow;
   return out;
 }
 
 // Apply costs: sets t.costs, t.totalFees and t.pnl (net). t.gross stays as is.
+// Locates are bought to find shares to short, so a paper locate estimate is
+// counted once per ticker per day: on that day's first short, sized for the
+// largest position of the day. Later shorts on the same ticker that day get 0.
+// A locate entered by hand on any of those trades replaces the estimate.
 export function applyCosts(trades, tags, cfg) {
+  const f = { ...DEFAULT_FEES, ...(cfg || {}) };
+  const est = new Map();
+  const groups = new Map();
   for (const t of trades) {
-    const c = tradeCosts(t, tags[t.id], cfg);
+    if (t.side !== 'short' || !(isPaperSource(t.source) || t.account === 'paper')) continue;
+    const k = t.symbol + '|' + t.entryTime.slice(0, 10);
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(t);
+  }
+  for (const list of groups.values()) {
+    list.sort((a, b) => (a.entryTime < b.entryTime ? -1 : a.entryTime > b.entryTime ? 1 : 0));
+    const manual = list.some((t) => num0(tags[t.id]?.locate) != null);
+    const shares = Math.max(...list.map((t) => t.maxPos || t.qty));
+    list.forEach((t, i) => est.set(t.id, { value: !manual && i === 0 ? shares * f.locatePerShare : 0, shared: manual || i > 0 }));
+  }
+  for (const t of trades) {
+    const e = est.get(t.id);
+    const c = tradeCosts(t, tags[t.id], cfg, e?.value);
+    if (e && !c.locateManual && e.shared) c.locateShared = true;
     t.costs = c;
     t.totalFees = c.total;
     t.pnl = t.open ? 0 : t.gross - c.total;
