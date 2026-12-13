@@ -832,7 +832,7 @@ function showMapping(box, parsed, fileName) {
     <h2>3. Check the columns</h2>
     <p class="small muted">${esc(fileName)} · ${parsed.rows.length} rows. I matched the columns automatically; fix any that look wrong.</p>
     <label>Account<select id="src">${C.IMPORT_SOURCES.map((k) => `<option value="${k}" ${k === source ? 'selected' : ''}>${C.SOURCES[k]}</option>`).join('')}</select></label>
-    <p class="small muted">Paper: the app simulates fees. Live: the app uses only the fees in your file, plus any locate or borrow cost you enter on a trade.</p>
+    <p class="small muted">Paper: the app adds the fees you set in Settings › Fees (none by default). Live: the app uses only the fees in your file, plus any locate or borrow cost you enter on a trade.</p>
     ${C.FIELDS.map((f) => `<label>${f.label}<select data-f="${f.id}">${colOpts(mapping[f.id] ?? -1)}</select></label>`).join('')}
     <label>Fee columns (added together)<div class="small" id="feecols">${parsed.headers.map((h, i) => `<label style="display:inline-flex;gap:4px;margin-right:10px;align-items:center"><input type="checkbox" value="${i}" ${mapping.fees?.includes(i) ? 'checked' : ''} style="min-height:auto;width:auto">${esc(h)}</label>`).join('')}</div></label>
     <div id="preview"></div>
@@ -1268,36 +1268,23 @@ function renderCosts(t) {
 
 function feeEditor(box) {
   const f = { ...C.DEFAULT_FEES, ...(state.settings.fees || {}) };
-  const cur = C.FEE_PRESETS[f.paperProfile];
-  if (!cur || C.FEE_FIELDS.some((k) => cur[k] !== f[k])) f.paperProfile = 'custom';
-  const inp = (id, label) => `<label>${label}<input id="fe-${id}" inputmode="decimal" value="${f[id]}" data-k="${id}"></label>`;
-  const profiles = { ...Object.fromEntries(Object.entries(C.FEE_PRESETS).map(([k, p]) => [k, p.label])), custom: 'Custom (my own numbers)' };
+  const inp = (id, label) => `<label>${label}<input id="fe-${id}" inputmode="decimal" value="${f[id]}" data-k="${id}"${C.FEE_HINTS[id] ? ` placeholder="${C.FEE_HINTS[id]}"` : ''}></label>`;
   box.innerHTML = `<h2>Fees</h2>
-    <p class="small muted"><b>Paper account:</b> TradingView charges no fees, so the app simulates them with the broker below: commission, SEC and FINRA fees on sells, a locate estimate on shorts (counted once per ticker per day) and borrow for shorts held overnight. A locate or borrow amount you enter on a trade replaces the estimate.<br><b>Live account:</b> only the fees from your imported file are used, plus any locate or borrow cost you enter on a trade. Nothing is simulated.</p>
-    <label>Broker to simulate<select id="fe-profile">${Object.entries(profiles).map(([k, l]) => `<option value="${k}" ${k === f.paperProfile ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
+    <p class="small muted"><b>Paper account:</b> paper platforms charge no fees, so you can simulate your own broker's. Enter its rates below; everything starts at 0, so nothing is simulated until you do. Locate estimates are counted once per ticker per day, and a locate or borrow amount you enter on a trade replaces the estimate.<br><b>Live account:</b> nothing is simulated. The fees in your broker statement are used as they are, plus any locate or borrow cost you enter on a trade.</p>
     <div class="two">${inp('perShare', 'Commission $/share')}${inp('minOrder', 'Minimum $/order')}</div>
     <div class="two">${inp('locatePerShare', 'Locate estimate $/share')}${inp('borrowRate', 'Borrow rate %/year')}</div>
     <div class="two">${inp('secPerMillion', 'SEC fee $ per $1M sold')}${inp('tafPerShare', 'FINRA TAF $/share sold')}</div>
-    <p class="small muted">Presets are estimates: check your broker's price list and adjust any field. Changing a field switches to Custom. SEC and TAF are the official 2026 rates.</p>
+    <p class="small muted">US stocks in 2026: SEC fee 20.60 per $1M sold, FINRA TAF 0.000195/share sold (max 9.79 per trade). Use your broker's price list for the rest.</p>
     <div class="small muted" id="fe-msg"></div>`;
-  const saveFees = async (msg = 'Saved. Stats now use these fees.') => {
+  box.querySelectorAll('input[data-k]').forEach((i) => i.addEventListener('change', async () => {
+    const raw = i.value.trim().replace(',', '.');
+    const v = raw === '' ? 0 : parseFloat(raw);
+    if (isNaN(v) || v < 0) { i.value = f[i.dataset.k]; return; }
+    f[i.dataset.k] = v;
+    if (i.dataset.k === 'tafPerShare' && v > 0 && !f.tafMax) f.tafMax = C.FEE_HINTS.tafMax;
     state.settings.fees = { ...f };
     await save();
-    box.querySelector('#fe-msg').textContent = msg;
-  };
-  box.querySelector('#fe-profile').addEventListener('change', (e) => {
-    f.paperProfile = e.target.value;
-    const p = C.FEE_PRESETS[f.paperProfile];
-    if (p) for (const k of C.FEE_FIELDS) { f[k] = p[k]; const i = box.querySelector(`#fe-${k}`); if (i) i.value = p[k]; }
-    saveFees(p ? `Saved. Using ${p.label}.` : undefined);
-  });
-  box.querySelectorAll('input[data-k]').forEach((i) => i.addEventListener('change', () => {
-    const v = parseFloat(i.value.replace(',', '.'));
-    if (isNaN(v)) { i.value = f[i.dataset.k]; return; }
-    f[i.dataset.k] = v;
-    const p = C.FEE_PRESETS[f.paperProfile];
-    if (!p || C.FEE_FIELDS.some((k) => p[k] !== f[k])) { f.paperProfile = 'custom'; box.querySelector('#fe-profile').value = 'custom'; }
-    saveFees();
+    box.querySelector('#fe-msg').textContent = 'Saved. Stats now use these fees.';
   }));
 }
 

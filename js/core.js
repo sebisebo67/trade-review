@@ -375,25 +375,18 @@ export function tradingViewUrl(t, interval = '1') {
 // ---------- Fees ----------
 // Rates as of 2026: SEC Section 31 $20.60 per $1M of sales (from 2026-04-04),
 // FINRA TAF $0.000195/share sold, max $9.79 per trade.
-// Broker presets for simulating paper-trade fees. Picking one fills in the
-// fields below; any field can then be changed by hand (the profile becomes "custom").
-const REG = { secPerMillion: 20.6, tafPerShare: 0.000195, tafMax: 9.79 };
-export const FEE_PRESETS = {
-  tradezero: { label: 'TradeZero (estimate)', perShare: 0.005, minOrder: 0.99, locatePerShare: 0.02, borrowRate: 30, ...REG },
-  cobra: { label: 'Cobra Trading (estimate)', perShare: 0.004, minOrder: 1.0, locatePerShare: 0.02, borrowRate: 30, ...REG },
-  ibkr: { label: 'Interactive Brokers Pro, fixed (estimate)', perShare: 0.005, minOrder: 1.0, locatePerShare: 0, borrowRate: 30, ...REG },
-  none: { label: 'No simulated fees', perShare: 0, minOrder: 0, locatePerShare: 0, borrowRate: 0, secPerMillion: 0, tafPerShare: 0, tafMax: 0 },
-};
-export const FEE_FIELDS = ['perShare', 'minOrder', 'locatePerShare', 'borrowRate', 'secPerMillion', 'tafPerShare', 'tafMax'];
-
+// Paper-trade fee simulation. Broker-neutral: nothing is simulated until the
+// user enters their own broker's rates in Settings › Fees. Live accounts never
+// get simulated fees: their imported statement already holds what was charged.
 export const DEFAULT_FEES = {
-  paperProfile: 'tradezero',  // how paper trades are simulated
-  perShare: 0.005, minOrder: 0.99,
-  secPerMillion: 20.6, tafPerShare: 0.000195, tafMax: 9.79,
-  locatePerShare: 0.02,       // default locate estimate, $/share (shorts)
-  borrowRate: 30,             // % per year, for shorts held overnight
-  liveEstimates: false,       // live accounts use imported fees only (+ amounts entered by hand)
+  perShare: 0, minOrder: 0,   // commission $/share and minimum $/order
+  secPerMillion: 0,           // SEC Section 31, $ per $1M sold (US 2026: 20.60)
+  tafPerShare: 0, tafMax: 0,  // FINRA TAF on shares sold (US 2026: 0.000195, max 9.79)
+  locatePerShare: 0,          // locate estimate, $/share (shorts, once per ticker per day)
+  borrowRate: 0,              // % per year, for shorts held overnight
 };
+// Reference rates shown as hints only; never applied unless the user types them.
+export const FEE_HINTS = { secPerMillion: 20.6, tafPerShare: 0.000195, tafMax: 9.79 };
 
 const nightsBetween = (a, b) => {
   if (!a || !b) return 0;
@@ -415,7 +408,6 @@ export function tradeCosts(t, tag, cfg, locateEst) {
   ];
   const out = { broker: t.fees || 0, commission: 0, regulatory: 0, locate: 0, borrow: 0, simulated: false, nights: 0 };
   if (paper) {
-    out.simulated = true;
     for (const x of fills) {
       if (f.perShare || f.minOrder) out.commission += Math.max(f.minOrder, x.qty * f.perShare);
       if (x.side === 'sell') {
@@ -432,12 +424,13 @@ export function tradeCosts(t, tag, cfg, locateEst) {
     const bor = num0(tag?.borrow);
     out.borrow = bor != null ? bor : (t.entryPrice * t.qty * (f.borrowRate / 100) / 360) * out.nights;
     out.borrowManual = bor != null;
-    if (!out.locateManual || (!out.borrowManual && out.nights)) out.simulated = true;
+
   } else if (t.side === 'short') {
     // live trade, estimates off: only manual values
     out.locate = num0(tag?.locate) || 0;
     out.borrow = num0(tag?.borrow) || 0;
   }
+  out.simulated = paper && (out.commission > 0 || out.regulatory > 0 || (!out.locateManual && out.locate > 0) || (!out.borrowManual && out.borrow > 0));
   out.total = out.broker + out.commission + out.regulatory + out.locate + out.borrow;
   return out;
 }
