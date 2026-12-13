@@ -375,11 +375,17 @@ export function tradingViewUrl(t, interval = '1') {
 // ---------- Fees ----------
 // Rates as of 2026: SEC Section 31 $20.60 per $1M of sales (from 2026-04-04),
 // FINRA TAF $0.000195/share sold, max $9.79 per trade.
+// Broker presets for simulating paper-trade fees. Picking one fills in the
+// fields below; any field can then be changed by hand (the profile becomes "custom").
+const REG = { secPerMillion: 20.6, tafPerShare: 0.000195, tafMax: 9.79 };
 export const FEE_PRESETS = {
-  tradezero: { label: 'TradeZero (estimate)', perShare: 0.005, minOrder: 0.99 },
-  cobra: { label: 'Cobra Trading (estimate)', perShare: 0.004, minOrder: 1.0 },
-  none: { label: 'No commission', perShare: 0, minOrder: 0 },
+  tradezero: { label: 'TradeZero (estimate)', perShare: 0.005, minOrder: 0.99, locatePerShare: 0.02, borrowRate: 30, ...REG },
+  cobra: { label: 'Cobra Trading (estimate)', perShare: 0.004, minOrder: 1.0, locatePerShare: 0.02, borrowRate: 30, ...REG },
+  ibkr: { label: 'Interactive Brokers Pro, fixed (estimate)', perShare: 0.005, minOrder: 1.0, locatePerShare: 0, borrowRate: 30, ...REG },
+  none: { label: 'No simulated fees', perShare: 0, minOrder: 0, locatePerShare: 0, borrowRate: 0, secPerMillion: 0, tafPerShare: 0, tafMax: 0 },
 };
+export const FEE_FIELDS = ['perShare', 'minOrder', 'locatePerShare', 'borrowRate', 'secPerMillion', 'tafPerShare', 'tafMax'];
+
 export const DEFAULT_FEES = {
   paperProfile: 'tradezero',  // how paper trades are simulated
   perShare: 0.005, minOrder: 0.99,

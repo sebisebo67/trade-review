@@ -564,9 +564,10 @@ function tradeDetail(id, params) {
         <label>Target price<input id="target" inputmode="decimal" value="${esc(tag.target ?? '')}" placeholder="e.g. ${num(t.side === 'short' ? t.entryPrice * 0.9 : t.entryPrice * 1.1, 2)}"></label>
       </div>
       ${t.side === 'short' ? `<div class="two">
-        <label>Locate cost ($ total)<input id="locate" inputmode="decimal" value="${esc(tag.locate ?? '')}" placeholder="${t.costs.locateShared ? 'counted once per day' : `estimate ${num(t.costs.locate, 2)}`}"></label>
+        <label>Locate cost from your broker ($ total)<input id="locate" inputmode="decimal" value="${esc(tag.locate ?? '')}" placeholder="${t.costs.locateShared ? 'counted once per day' : `estimate ${num(t.costs.locate, 2)}`}"></label>
         <label>Borrow fee ($ total)<input id="borrow" inputmode="decimal" value="${esc(tag.borrow ?? '')}" placeholder="${t.costs.nights ? 'estimate by rate' : 'day trade: 0'}"></label>
-      </div>` : ''}
+      </div>
+      <div class="small muted" style="margin-top:-4px">Enter what your broker charged to replace the estimate (0 if no locate was needed). One locate covers all your shorts on ${esc(t.symbol)} that day, so enter it on one trade only.</div>` : ''}
       <div><div class="small muted" style="margin-bottom:6px">Plan respected?</div><div class="chips" id="plan">
         <button type="button" class="chip" data-v="yes">✓ Yes</button><button type="button" class="chip" data-v="no">✗ No</button>
         <span class="small muted" id="planauto" style="align-self:center"></span></div></div>
@@ -1267,22 +1268,35 @@ function renderCosts(t) {
 
 function feeEditor(box) {
   const f = { ...C.DEFAULT_FEES, ...(state.settings.fees || {}) };
-  const inp = (id, label, step, suffix = '') => `<label>${label}<input id="fe-${id}" inputmode="decimal" value="${f[id]}" data-k="${id}">${suffix}</label>`;
+  const cur = C.FEE_PRESETS[f.paperProfile];
+  if (!cur || C.FEE_FIELDS.some((k) => cur[k] !== f[k])) f.paperProfile = 'custom';
+  const inp = (id, label) => `<label>${label}<input id="fe-${id}" inputmode="decimal" value="${f[id]}" data-k="${id}"></label>`;
+  const profiles = { ...Object.fromEntries(Object.entries(C.FEE_PRESETS).map(([k, p]) => [k, p.label])), custom: 'Custom (my own numbers)' };
   box.innerHTML = `<h2>Fees</h2>
-    <p class="small muted"><b>Paper account:</b> TradingView charges no fees, so the app simulates them: the commission below, SEC and FINRA fees on sells, a locate estimate counted once per ticker per day, and borrow estimates on shorts (replaced by the real amount if you enter one on a trade).<br><b>Live account:</b> only the fees from your imported file are used, plus any locate or borrow cost you enter on a trade. Nothing is simulated.</p>
+    <p class="small muted"><b>Paper account:</b> TradingView charges no fees, so the app simulates them with the broker below: commission, SEC and FINRA fees on sells, a locate estimate on shorts (counted once per ticker per day) and borrow for shorts held overnight. A locate or borrow amount you enter on a trade replaces the estimate.<br><b>Live account:</b> only the fees from your imported file are used, plus any locate or borrow cost you enter on a trade. Nothing is simulated.</p>
+    <label>Broker to simulate<select id="fe-profile">${Object.entries(profiles).map(([k, l]) => `<option value="${k}" ${k === f.paperProfile ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
     <div class="two">${inp('perShare', 'Commission $/share')}${inp('minOrder', 'Minimum $/order')}</div>
     <div class="two">${inp('locatePerShare', 'Locate estimate $/share')}${inp('borrowRate', 'Borrow rate %/year')}</div>
     <div class="two">${inp('secPerMillion', 'SEC fee $ per $1M sold')}${inp('tafPerShare', 'FINRA TAF $/share sold')}</div>
-    <p class="small muted">Set the commission to what your future broker charges. SEC and TAF are the official 2026 rates.</p>
+    <p class="small muted">Presets are estimates: check your broker's price list and adjust any field. Changing a field switches to Custom. SEC and TAF are the official 2026 rates.</p>
     <div class="small muted" id="fe-msg"></div>`;
-  const saveFees = async () => {
-    const n = { ...f };
-    box.querySelectorAll('input[data-k]').forEach((i) => { const v = parseFloat(i.value.replace(',', '.')); if (!isNaN(v)) n[i.dataset.k] = v; });
-    state.settings.fees = n;
+  const saveFees = async (msg = 'Saved. Stats now use these fees.') => {
+    state.settings.fees = { ...f };
     await save();
-    box.querySelector('#fe-msg').textContent = 'Saved. Stats now use these fees.';
+    box.querySelector('#fe-msg').textContent = msg;
   };
-  box.querySelectorAll('input').forEach((i) => i.addEventListener('change', () => {
+  box.querySelector('#fe-profile').addEventListener('change', (e) => {
+    f.paperProfile = e.target.value;
+    const p = C.FEE_PRESETS[f.paperProfile];
+    if (p) for (const k of C.FEE_FIELDS) { f[k] = p[k]; const i = box.querySelector(`#fe-${k}`); if (i) i.value = p[k]; }
+    saveFees(p ? `Saved. Using ${p.label}.` : undefined);
+  });
+  box.querySelectorAll('input[data-k]').forEach((i) => i.addEventListener('change', () => {
+    const v = parseFloat(i.value.replace(',', '.'));
+    if (isNaN(v)) { i.value = f[i.dataset.k]; return; }
+    f[i.dataset.k] = v;
+    const p = C.FEE_PRESETS[f.paperProfile];
+    if (!p || C.FEE_FIELDS.some((k) => p[k] !== f[k])) { f.paperProfile = 'custom'; box.querySelector('#fe-profile').value = 'custom'; }
     saveFees();
   }));
 }
