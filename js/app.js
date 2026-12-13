@@ -564,7 +564,7 @@ function tradeDetail(id, params) {
         <label>Target price<input id="target" inputmode="decimal" value="${esc(tag.target ?? '')}" placeholder="e.g. ${num(t.side === 'short' ? t.entryPrice * 0.9 : t.entryPrice * 1.1, 2)}"></label>
       </div>
       ${t.side === 'short' ? `<div class="two">
-        <label>Locate cost ($ total)<input id="locate" inputmode="decimal" value="${esc(tag.locate ?? '')}" placeholder="estimate ${num(t.qty * { ...C.DEFAULT_FEES, ...(state.settings.fees || {}) }.locatePerShare, 2)}"></label>
+        <label>Locate cost ($ total)<input id="locate" inputmode="decimal" value="${esc(tag.locate ?? '')}" placeholder="${t.costs.locateShared ? 'counted once per day' : `estimate ${num(t.costs.locate, 2)}`}"></label>
         <label>Borrow fee ($ total)<input id="borrow" inputmode="decimal" value="${esc(tag.borrow ?? '')}" placeholder="${t.costs.nights ? 'estimate by rate' : 'day trade: 0'}"></label>
       </div>` : ''}
       <div><div class="small muted" style="margin-bottom:6px">Plan respected?</div><div class="chips" id="plan">
@@ -1255,7 +1255,8 @@ function renderCosts(t) {
       ${row('Broker fees (from import)', c.broker)}
       ${row('Commission', c.commission, 'simulated')}
       ${row('SEC + FINRA TAF', c.regulatory, 'simulated')}
-      ${row('Locate', c.locate, c.locateManual ? 'entered' : 'estimate')}
+      ${row('Locate', c.locate, c.locateManual ? 'entered' : 'estimate, once per ticker per day')}
+      ${c.locateShared ? `<tr><td>Locate <span class="muted small">already counted on another short of ${esc(t.symbol)} that day</span></td><td style="text-align:right">${money(0)}</td></tr>` : ''}
       ${row('Borrow', c.borrow, c.borrowManual ? 'entered' : `estimate, ${c.nights} night${c.nights === 1 ? '' : 's'}`)}
       <tr><td><b>Total</b></td><td style="text-align:right"><b>${money(-c.total)}</b></td></tr>
       <tr><td>Gross P/L</td><td style="text-align:right">${money(t.gross)}</td></tr>
@@ -1268,7 +1269,7 @@ function feeEditor(box) {
   const f = { ...C.DEFAULT_FEES, ...(state.settings.fees || {}) };
   const inp = (id, label, step, suffix = '') => `<label>${label}<input id="fe-${id}" inputmode="decimal" value="${f[id]}" data-k="${id}">${suffix}</label>`;
   box.innerHTML = `<h2>Fees</h2>
-    <p class="small muted"><b>Paper account:</b> TradingView charges no fees, so the app simulates them: the commission below, SEC and FINRA fees on sells, and locate and borrow estimates on shorts (replaced by the real amount if you enter one on a trade).<br><b>Live account:</b> only the fees from your imported file are used, plus any locate or borrow cost you enter on a trade. Nothing is simulated.</p>
+    <p class="small muted"><b>Paper account:</b> TradingView charges no fees, so the app simulates them: the commission below, SEC and FINRA fees on sells, a locate estimate counted once per ticker per day, and borrow estimates on shorts (replaced by the real amount if you enter one on a trade).<br><b>Live account:</b> only the fees from your imported file are used, plus any locate or borrow cost you enter on a trade. Nothing is simulated.</p>
     <div class="two">${inp('perShare', 'Commission $/share')}${inp('minOrder', 'Minimum $/order')}</div>
     <div class="two">${inp('locatePerShare', 'Locate estimate $/share')}${inp('borrowRate', 'Borrow rate %/year')}</div>
     <div class="two">${inp('secPerMillion', 'SEC fee $ per $1M sold')}${inp('tafPerShare', 'FINRA TAF $/share sold')}</div>

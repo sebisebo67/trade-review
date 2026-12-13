@@ -398,7 +398,9 @@ const num0 = (v) => (v === '' || v == null || isNaN(+v) ? null : +v);
 
 // Returns a cost breakdown for a trade. Paper trades get simulated commissions
 // and regulatory fees; live trades keep the broker fees from the import.
-export function tradeCosts(t, tag, cfg) {
+// locateEst (optional): the locate estimate for this trade, when it is shared
+// with other shorts on the same ticker and day (see applyCosts).
+export function tradeCosts(t, tag, cfg, locateEst) {
   const f = { ...DEFAULT_FEES, ...(cfg || {}) };
   const paper = isPaperSource(t.source) || t.account === 'paper';
   const fills = t.fills.length ? t.fills : [
@@ -418,7 +420,7 @@ export function tradeCosts(t, tag, cfg) {
   }
   if (t.side === 'short' && paper) {
     const loc = num0(tag?.locate);
-    out.locate = loc != null ? loc : t.qty * f.locatePerShare;
+    out.locate = loc != null ? loc : locateEst != null ? locateEst : t.qty * f.locatePerShare;
     out.locateManual = loc != null;
     out.nights = nightsBetween(t.entryTime, t.exitTime || null);
     const bor = num0(tag?.borrow);
@@ -435,9 +437,30 @@ export function tradeCosts(t, tag, cfg) {
 }
 
 // Apply costs: sets t.costs, t.totalFees and t.pnl (net). t.gross stays as is.
+// Locates are bought to find shares to short, so a paper locate estimate is
+// counted once per ticker per day: on that day's first short, sized for the
+// largest position of the day. Later shorts on the same ticker that day get 0.
+// A locate entered by hand on any of those trades replaces the estimate.
 export function applyCosts(trades, tags, cfg) {
+  const f = { ...DEFAULT_FEES, ...(cfg || {}) };
+  const est = new Map();
+  const groups = new Map();
   for (const t of trades) {
-    const c = tradeCosts(t, tags[t.id], cfg);
+    if (t.side !== 'short' || !(isPaperSource(t.source) || t.account === 'paper')) continue;
+    const k = t.symbol + '|' + t.entryTime.slice(0, 10);
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(t);
+  }
+  for (const list of groups.values()) {
+    list.sort((a, b) => (a.entryTime < b.entryTime ? -1 : a.entryTime > b.entryTime ? 1 : 0));
+    const manual = list.some((t) => num0(tags[t.id]?.locate) != null);
+    const shares = Math.max(...list.map((t) => t.maxPos || t.qty));
+    list.forEach((t, i) => est.set(t.id, { value: !manual && i === 0 ? shares * f.locatePerShare : 0, shared: manual || i > 0 }));
+  }
+  for (const t of trades) {
+    const e = est.get(t.id);
+    const c = tradeCosts(t, tags[t.id], cfg, e?.value);
+    if (e && !c.locateManual && e.shared) c.locateShared = true;
     t.costs = c;
     t.totalFees = c.total;
     t.pnl = t.open ? 0 : t.gross - c.total;
