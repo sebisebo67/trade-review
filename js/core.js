@@ -4,6 +4,48 @@
 // No preset patterns: every trader builds their own playbook.
 export const IMPULSE = '__impulse';
 
+// Very early versions seeded these patterns for every new user. They are removed
+// once, unless the trader actually used one (trades, library charts, simulator
+// sessions, playbook rules or focus) - in that case it is theirs and stays.
+export const LEGACY_DEFAULT_PATTERNS = [
+  '1st Green Day Short', 'Gap Up short', 'Pop & Drop short', 'Late Day short',
+  'Multi-Day Short', 'Front side short', '1st Red Day short', 'Over-Extended Gap Down short',
+  'Bounce Short',
+];
+const hasContent = (v) => v != null && v !== '' && v !== false && !(Array.isArray(v) && !v.some(hasContent)) && !(typeof v === 'object' && !Array.isArray(v) && !Object.values(v).some(hasContent));
+
+// Returns the names removed. Sets settings.legacyDefaultsCleaned so it runs only once.
+export function dropLegacyDefaults(state) {
+  const st = state.settings || (state.settings = {});
+  if (st.legacyDefaultsCleaned) return [];
+  st.legacyDefaultsCleaned = true;
+  const legacy = new Set(LEGACY_DEFAULT_PATTERNS.map((n) => n.toLowerCase()));
+  const lower = (p) => (p || '').toLowerCase();
+  const root = (p) => lower(p).split(' / ')[0];
+  const used = new Set();
+  const mark = (p) => { if (p) { used.add(lower(p)); used.add(root(p)); } };
+  for (const t of Object.values(state.tags || {})) mark(t.pattern);
+  for (const e of state.library || []) mark(e.pattern);
+  for (const s of state.sims || []) mark(s.pattern);
+  for (const [k, v] of Object.entries(st.playbook || {})) if (hasContent(v)) mark(k);
+  mark(st.focus);
+  const removed = [];
+  const keep = [];
+  for (const g of st.patterns || []) {
+    const n = lower(g.group);
+    const items = (g.items || []).map(lower);
+    const inUse = used.has(n) || items.some((it) => used.has(it) || used.has(n + ' / ' + it));
+    const allLegacy = legacy.has(n) && items.every((it) => legacy.has(it));
+    if (allLegacy && !inUse) removed.push(g.group); else keep.push(g);
+  }
+  if (removed.length) {
+    st.patterns = keep;
+    const gone = new Set(removed.map(lower));
+    for (const k of Object.keys(st.playbook || {})) if (gone.has(root(k))) delete st.playbook[k];
+  }
+  return removed;
+}
+
 export const SOURCES = {
   tv_paper: 'TradingView · Paper account',
   tv_live: 'TradingView · Live account',

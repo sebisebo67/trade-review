@@ -26,7 +26,8 @@ async function load() {
   state.sims = state.sims || [];
   const u = await S.get('ui');
   if (u) Object.assign(ui, u, { calMonth: null });
-  if (flattenPatterns()) await S.set('state', state);
+  const cleaned = C.dropLegacyDefaults(state).length;
+  if (flattenPatterns() | cleaned) await S.set('state', state);
   recompute();
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 }
@@ -88,7 +89,9 @@ async function onRemote(remote) {
     state.tags = tags;
     if (remote.settings && !dirtyBeforeSync) Object.assign(state.settings, remote.settings);
     dirtyBeforeSync = false;
+    if (remote.settings && !remote.settings.legacyDefaultsCleaned) delete state.settings.legacyDefaultsCleaned;
     flattenPatterns();
+    C.dropLegacyDefaults(state);
     recompute();
     await S.set('state', state);
     await Sync.push(state, { removeMissing: false }).catch((e) => console.warn('sync push failed', e));
@@ -98,8 +101,8 @@ async function onRemote(remote) {
     state.tags = remote.tags;
     state.library = remote.library || [];
     state.sims = remote.sims || [];
-    if (remote.settings) Object.assign(state.settings, remote.settings);
-    const fl = flattenPatterns();
+    if (remote.settings) { Object.assign(state.settings, remote.settings); if (!remote.settings.legacyDefaultsCleaned) delete state.settings.legacyDefaultsCleaned; }
+    const fl = flattenPatterns() | C.dropLegacyDefaults(state).length;
     recompute();
     await S.set('state', state);
     if (fl) Sync.push(state).catch(() => {});
@@ -443,7 +446,8 @@ function calendar(embedded) {
 // ---------- Trade list ----------
 
 function patternOptions(selected, { includeEmpty = true } = {}) {
-  let o = includeEmpty ? `<option value="">— Choose pattern —</option>` : '';
+  const none = !state.settings.patterns.length;
+  let o = includeEmpty ? `<option value="">${none ? '— No patterns yet —' : '— Choose pattern —'}</option>` : '';
   for (const g of state.settings.patterns) {
     if (!g.items.length) o += `<option value="${esc(g.group)}" ${selected === g.group ? 'selected' : ''}>${esc(g.group)}</option>`;
     else {
@@ -455,6 +459,8 @@ function patternOptions(selected, { includeEmpty = true } = {}) {
   o += `<option value="${C.IMPULSE}" ${selected === C.IMPULSE ? 'selected' : ''}>⚡ Off-plan / impulse (no setup)</option>`;
   return o;
 }
+// Shown under a pattern picker while the trader has not created any pattern yet.
+const noPatternsHint = () => (state.settings.patterns.length ? '' : '<div class="note">No patterns yet: you build your own. <a href="#playbook">Create your first pattern in the Playbook</a>.</div>');
 
 // A trade counts as reviewed once its plan status is known, or once it went through review mode.
 const needsReview = (t) => !t.open && !state.tags[t.id]?.reviewed && planStatus(t) == null;
@@ -558,6 +564,7 @@ function tradeDetail(id, params) {
     <h4 class="label sec">Review</h4>
     <div class="card form">
       <label>Pattern<select id="pattern">${patternOptions(tag.pattern)}</select></label>
+      ${noPatternsHint()}
       <div id="checks"></div>
       <div class="two">
         <label>Stop price<input id="stop" inputmode="decimal" value="${esc(tag.stop ?? '')}" placeholder="e.g. ${num(t.side === 'short' ? t.entryPrice * 1.05 : t.entryPrice * 0.95, 2)}"></label>
@@ -892,6 +899,7 @@ function addTrade() {
   </div>
   <h4 class="label sec">Plan</h4><div class="card form">
     <label>Pattern<select id="pattern">${patternOptions('')}</select></label>
+    ${noPatternsHint()}
     <div class="two">
       <label>Stop price<input id="stop" inputmode="decimal"></label>
       <label>Target price<input id="target" inputmode="decimal"></label>
@@ -1085,7 +1093,7 @@ function libAdd(_, params) {
   <h4 class="label sec">Pattern</h4>
   <div class="card form">
     <label>Pattern<select id="lpat">${patternOptions(params.get('pattern') || focusPattern())}</select></label>
-    ${state.settings.patterns.length ? '' : '<div class="note">Create your patterns first in the <a href="#playbook">Playbook</a>.</div>'}
+    ${noPatternsHint()}
     <label>Notes<textarea id="ln" placeholder="What makes this a textbook example? Key levels, volume, catalyst…"></textarea></label>
     <button id="lsave" class="primary">Save to library</button>
     <div class="neg small" id="lerr"></div>
