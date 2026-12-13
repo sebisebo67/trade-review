@@ -129,15 +129,26 @@ function recompute() {
 }
 const isPaper = (t) => t.source === 'tv_paper' || t.account === 'paper';
 
-function filtered() {
+// First day of the selected period ('' for all time).
+function periodStart() {
   const now = new Date();
-  const today = isoDate(now);
-  let from = '';
-  if (ui.period === 'ytd') from = `${now.getFullYear()}-01-01`;
-  else if (ui.period === 'month') from = today.slice(0, 8) + '01';
-  else if (ui.period === '90' || ui.period === '30') from = isoDate(new Date(now - +ui.period * 864e5));
-  return trades.filter((t) => (!from || t.date >= from)
-    && (ui.account === 'all' || (ui.account === 'paper') === isPaper(t)));
+  if (ui.period === 'ytd') return `${now.getFullYear()}-01-01`;
+  if (ui.period === 'month') return isoDate(now).slice(0, 8) + '01';
+  if (ui.period === '90' || ui.period === '30') return isoDate(new Date(now - +ui.period * 864e5));
+  return '';
+}
+const inAccount = (t) => ui.account === 'all' || (ui.account === 'paper') === isPaper(t);
+
+function filtered() {
+  const from = periodStart();
+  return trades.filter((t) => (!from || t.date >= from) && inAccount(t));
+}
+// Net P&L of the closed trades of the selected account before the period:
+// the equity curve of a period starts at account size + this.
+function priorPnl() {
+  const from = periodStart();
+  if (!from) return 0;
+  return trades.filter((t) => !t.open && t.date < from && inAccount(t)).reduce((s, t) => s + t.pnl, 0);
 }
 
 // ---------- Formatting ----------
@@ -269,9 +280,12 @@ function dash() {
   const cell = (k, v, sub, c = '') => `<div class="c"><div class="k">${k}</div><div class="v ${c}">${v}<span class="s">${sub || ''}</span></div></div>`;
   const series = C.equitySeries(list);
   const eqMode = acct && localStorage.getItem('curve') === 'equity';
+  // Balance at the start of the period: the curves start there, so the line
+  // goes from the start to the result (P&L from 0, equity from that balance).
+  const startBal = acct + priorPnl();
   let maxDD = 0, ddUsd = 0;
-  if (eqMode) { let peak = acct; for (const p of series) { const v = acct + p.value; peak = Math.max(peak, v); if ((peak - v) / peak > maxDD) { maxDD = (peak - v) / peak; ddUsd = peak - v; } } }
-  const bal = acct + st.total;
+  if (eqMode) { let peak = startBal; for (const p of series) { const v = startBal + p.value; peak = Math.max(peak, v); if (peak > 0 && (peak - v) / peak > maxDD) { maxDD = (peak - v) / peak; ddUsd = peak - v; } } }
+  const bal = startBal + st.total;
   html(`
     <section class="desk-hero">
       <div class="row between"><div class="label">${PERIOD_LABEL[ui.period] || 'All time'} · ${eqMode ? 'account equity' : 'net P&amp;L'}</div>
@@ -279,7 +293,7 @@ function dash() {
       ${eqMode ? `<div class="big" style="color:var(--ink)"><span class="cur">$</span><span class="n">${Math.round(bal).toLocaleString('en-US')}</span></div>`
         : `<div class="big ${cls(st.total)}" style="color:var(--ink)"><span class="cur">${sign}</span><span class="n">${n}</span></div>`}
       <div class="sub-line">
-        ${acct ? `<span class="${cls(st.total)}" style="font-weight:500">${st.total >= 0 ? '▲' : '▼'} ${pctSigned(st.total / acct)}</span><span class="dot"></span>` : ''}
+        ${acct ? `<span class="${cls(st.total)}" style="font-weight:500">${st.total >= 0 ? '▲' : '▼'} ${pctSigned(st.total / (startBal > 0 ? startBal : acct))}</span><span class="dot"></span>` : ''}
         <span>${st.count} trade${st.count === 1 ? '' : 's'}</span><span class="dot"></span>
         <span>fees ${money(-st.fees)}${st.simulatedFees ? ' (est.)' : ''}</span>
       </div>
@@ -299,12 +313,19 @@ function dash() {
     localStorage.setItem('curve', b.dataset.c); keepScroll = true; route();
   });
   if (series.length) {
-    lineChart(eq, series.map((p, i) => ({ x: i + 1, y: eqMode ? acct + p.value : p.value, label: p.time, trade: p.trade })), {
+    const base = eqMode ? startBal : 0;
+    const from = periodStart();
+    const pts = [{ x: 0, y: base, label: from || series[0].time, start: true }]
+      .concat(series.map((p, i) => ({ x: i + 1, y: base + p.value, label: p.time, trade: p.trade })));
+    const fmtY = (v) => (eqMode ? '$' + v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : money(v));
+    lineChart(eq, pts, {
       minimal: true,
       ...(eqMode ? { color: 'var(--ink)', zero: false, drawdown: true } : {}),
       xLabel: (p) => p.label.slice(5, 10),
-      tip: (p) => `<b>${eqMode ? '$' + Math.round(p.y).toLocaleString('en-US') : money(p.y)}</b> ${eqMode ? 'balance' : 'cumulative'}<br>${esc(p.trade.symbol)} ${p.trade.side} · <span class="${cls(p.trade.pnl)}">${money(p.trade.pnl)}</span><br><span class="muted">${fmtDate(p.label)} · trade #${p.x}</span>`,
-      onTap: (p) => (location.hash = '#trade/' + encodeURIComponent(p.trade.id)),
+      tip: (p) => (p.start
+        ? `<b>${fmtY(p.y)}</b> ${eqMode ? 'starting balance' : 'start'}<br><span class="muted">${from ? 'Start of period · ' + fmtDate(from) : 'Before your first trade'}</span>`
+        : `<b>${fmtY(p.y)}</b> ${eqMode ? 'balance' : 'cumulative'}<br>${esc(p.trade.symbol)} ${p.trade.side} · <span class="${cls(p.trade.pnl)}">${money(p.trade.pnl)}</span><br><span class="muted">${fmtDate(p.label)} · trade #${p.x}</span>`),
+      onTap: (p) => { if (p.trade) location.hash = '#trade/' + encodeURIComponent(p.trade.id); },
     });
   } else eq.innerHTML = '<div class="muted small" style="padding:8px 16px">No closed trades in this period.</div>';
 }
