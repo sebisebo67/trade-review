@@ -108,6 +108,7 @@ export function guessMapping(headers, sample) {
 export function guessSource(headers) {
   const low = headers.map((h) => h.toLowerCase());
   if (low.includes('placing time') || low.includes('closing time') || low.includes('level id')) return 'tv_paper';
+  if (low.includes('trade number') && low.includes('signal')) return 'tv_paper';
   if (low.includes('t/d') && low.includes('exec time')) return 'tradezero';
   return 'other';
 }
@@ -117,6 +118,9 @@ export function guessSource(headers) {
 export function normalizeSide(v) {
   const s = String(v || '').toLowerCase().trim();
   if (!s) return null;
+  // TradingView strategy-style lists: "Entry long" / "Exit long" / "Entry short" / "Exit short".
+  const m = s.match(/^(entry|exit)\s+(long|short)$/);
+  if (m) return (m[1] === 'entry') === (m[2] === 'long') ? 'buy' : 'sell';
   if (/cover|^bc$|^btc$|^b$|buy|^long$/.test(s)) return 'buy';
   if (/short|^ss$|^s$|^sh$|sell|^stc$|^sto$/.test(s)) return 'sell';
   return null;
@@ -134,13 +138,23 @@ export function parseNumber(v) {
 
 const pad = (n) => String(n).padStart(2, '0');
 
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+
 // Returns a local wall-clock string "YYYY-MM-DDTHH:MM:SS" or null.
 export function parseDateTime(dateStr, timeStr) {
   let d = String(dateStr || '').trim();
   if (timeStr) d += ' ' + String(timeStr).trim();
   let m = d.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?\s*(am|pm)?)?/i);
   let y, mo, da, h = 0, mi = 0, se = 0, ap;
-  if (m) { [, y, mo, da, h = 0, mi = 0, se = 0, ap] = m; }
+  // Month names: "Dec 9, 2026, 15:16" or "9 Dec 2026 15:16" (TradingView trade history).
+  const mn = d.match(/^([a-z]{3,})\.?\s+(\d{1,2}),?\s+(\d{4})(?:[ ,T]+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(am|pm)?)?/i)
+    || d.match(/^(\d{1,2})\s+([a-z]{3,})\.?,?\s+(\d{4})(?:[ ,T]+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(am|pm)?)?/i);
+  if (!m && mn) {
+    const [name, day] = /^\d/.test(mn[1]) ? [mn[2], mn[1]] : [mn[1], mn[2]];
+    const k = MONTHS.indexOf(name.slice(0, 3).toLowerCase());
+    if (k < 0) return null;
+    [y, mo, da, h = 0, mi = 0, se = 0, ap] = [mn[3], k + 1, day, mn[4], mn[5], mn[6], mn[7]];
+  } else if (m) { [, y, mo, da, h = 0, mi = 0, se = 0, ap] = m; }
   else {
     m = d.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})(?:[ ,T]+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?\s*(am|pm)?)?/i);
     if (!m) return null;
