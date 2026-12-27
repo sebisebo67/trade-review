@@ -676,6 +676,11 @@ function reviewStart() {
 
 // ---------- Trade detail ----------
 
+const rrCells = (m) => [
+  m.plannedRR == null ? '–' : '1:' + num(m.plannedRR, 2),
+  `<span class="${cls(m.realizedR)}">${m.realizedR == null ? '–' : num(m.realizedR, 2) + 'R'}</span>${m.risk == null ? '' : `<span class="s">${money(m.risk, false)}</span>`}`,
+];
+
 function tradeDetail(id, params) {
   const t = trades.find((x) => x.id === id);
   if (!t) { setTitle('Trade'); html('<div class="empty-state">Trade not found.</div>'); return; }
@@ -693,7 +698,7 @@ function tradeDetail(id, params) {
     </div>
     <div class="card statgrid">
       <div class="r"><div class="c"><div class="k">Entry · ${fmtTime(t.entryTime)}</div><div class="v">${num(t.entryPrice, 4)}</div></div><div class="c"><div class="k">Exit · ${fmtTime(t.exitTime)}</div><div class="v">${t.exitPrice == null ? '–' : num(t.exitPrice, 4)}</div></div></div>
-      <div class="r"><div class="c"><div class="k">Planned R:R</div><div class="v">${m.plannedRR == null ? '–' : '1:' + num(m.plannedRR, 2)}</div></div><div class="c"><div class="k">Realized R · risk</div><div class="v"><span class="${cls(m.realizedR)}">${m.realizedR == null ? '–' : num(m.realizedR, 2) + 'R'}</span>${m.risk == null ? '' : `<span class="s">${money(m.risk, false)}</span>`}</div></div></div>
+      <div class="r"><div class="c"><div class="k">Planned R:R</div><div class="v" id="t-rr">${rrCells(m)[0]}</div></div><div class="c"><div class="k">Realized R · risk</div><div class="v" id="t-r">${rrCells(m)[1]}</div></div></div>
     </div>
     <div class="bleed" id="chart-card"><div id="replay-slot"></div></div>
     <div class="t-actions">
@@ -712,6 +717,7 @@ function tradeDetail(id, params) {
         <label>Stop price<input id="stop" inputmode="decimal" value="${esc(tag.stop ?? '')}" placeholder="e.g. ${num(t.side === 'short' ? t.entryPrice * 1.05 : t.entryPrice * 0.95, 2)}"></label>
         <label>Target price<input id="target" inputmode="decimal" value="${esc(tag.target ?? '')}" placeholder="e.g. ${num(t.side === 'short' ? t.entryPrice * 0.9 : t.entryPrice * 1.1, 2)}"></label>
       </div>
+      <button type="button" class="link-btn" id="onchart" style="align-self:flex-start">Place them on the chart ↑</button>
       ${t.side === 'short' ? `<div class="two">
         <label>Locate cost from your broker ($ total)<input id="locate" inputmode="decimal" value="${esc(tag.locate ?? '')}" placeholder="${t.costs.locateShared ? 'counted once per day' : `estimate ${num(t.costs.locate, 2)}`}"></label>
         <label>Borrow fee ($ total)<input id="borrow" inputmode="decimal" value="${esc(tag.borrow ?? '')}" placeholder="${t.costs.nights ? 'estimate by rate' : 'day trade: 0'}"></label>
@@ -733,6 +739,7 @@ function tradeDetail(id, params) {
     ${t.manual ? '<button class="danger" id="del">Delete this trade</button>' : ''}
   `);
   const savedEl = document.getElementById('saved');
+  const slot = document.getElementById('replay-slot');
   const persist = async () => {
     const v = (id) => document.getElementById(id).value.trim();
     const opt = (id) => (document.getElementById(id) ? v(id).replace(',', '.') : '');
@@ -746,10 +753,12 @@ function tradeDetail(id, params) {
     state.tags[t.id] = n;
     if (!wasReviewed && planStatus(t) != null) G.logActivity(state.settings, 'review');
     await save();
-    const mm = C.tradeMetrics(t, n);
+    const mm = C.tradeMetrics(trades.find((x) => x.id === t.id) || t, n);
     if (!document.body.contains(savedEl)) return; // page changed meanwhile
     renderCosts(trades.find((x) => x.id === t.id) || t);
     renderPlan();
+    [document.getElementById('t-rr').innerHTML, document.getElementById('t-r').innerHTML] = rrCells(mm);
+    slot.refreshPlan?.();
     savedEl.textContent = 'Saved' + (mm.plannedRR != null ? ` · planned R:R 1:${num(mm.plannedRR, 2)}` : '') + (mm.realizedR != null ? ` · realized ${num(mm.realizedR, 2)}R` : '');
   };
   for (const id of ['pattern', 'stop', 'target', 'notes', 'locate', 'borrow']) document.getElementById(id)?.addEventListener('change', persist);
@@ -793,7 +802,18 @@ function tradeDetail(id, params) {
     await save();
     location.hash = '#trades';
   };
-  mountReplay(document.getElementById('replay-slot'), t, new Proxy({}, { get: (_, k) => state.tags[t.id]?.[k] }), state.settings, save, { bleed: true });
+  // Stop and target placed on the chart go through the form, like typed ones.
+  const onPlan = async (stop, target) => {
+    document.getElementById('stop').value = stop;
+    document.getElementById('target').value = target;
+    await persist();
+    toast('Saved on this trade');
+  };
+  document.getElementById('onchart').onclick = () => {
+    if (slot.openPlan?.()) document.getElementById('chart-card').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    else document.getElementById('stop').focus(); // no chart for this day: type the price
+  };
+  mountReplay(slot, t, new Proxy({}, { get: (_, k) => state.tags[t.id]?.[k] }), state.settings, save, { bleed: true, onPlan });
   if (params?.get('review')) reviewBar(t);
 }
 
