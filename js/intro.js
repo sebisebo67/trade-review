@@ -1,4 +1,4 @@
-// Opening animation: your price line draws itself, the community's lines converge onto it,
+// Opening animation: your price line draws itself, fainter lines converge onto it,
 // it folds into the logo, the name rises, then the logo glides into the header.
 // Full version once a day; otherwise a short logo glide. Tap to skip. Then sign-in if needed.
 
@@ -34,7 +34,7 @@ export async function runIntro({ needLogin, signIn, resetPassword, friendly }) {
   const el = document.createElement('div');
   el.id = 'intro'; if (!full) el.className = 'short';
   el.innerHTML = `<canvas aria-hidden="true"></canvas>
-    <div class="kw" aria-hidden="true"><span>JOURNAL</span><i>·</i><span>PLAYBOOK</span><i>·</i><span>REPLAY</span><i>·</i><span>COMMUNITY</span></div>
+    <div class="kw" aria-hidden="true"><span>JOURNAL</span><i>·</i><span>PLAYBOOK</span><i>·</i><span>REPLAY</span></div>
     <div class="word" role="img" aria-label="Trade Review"></div><div class="tagl">Learn from every trade</div>
     <button type="button" class="skip">Skip</button>
     <form class="intro-login" hidden autocomplete="on">
@@ -123,7 +123,7 @@ export async function runIntro({ needLogin, signIn, resetPassword, friendly }) {
     const mp = full ? ease(t / 0.9) : 1;
     stroke(full ? lerp(main, lg, fold) : lg, mp, fill > 0.5 ? '#14110B' : '#FFB547', (full ? 2.2 + merge * 0.8 + fold * 1.4 : 4.4) * (1 - glide * 0.55) * (S / S0 + (1 - S / S0) * 0) , 1, fill > 0.5 ? null : 'rgba(255,181,71,.55)');
     if (full) {
-      [1.15, 1.6, 2.05, 2.5].forEach((k, i) => once('k' + i, k, t, () => kws[i].classList.add('on')));
+      [1.15, 1.7, 2.25].forEach((k, i) => once('k' + i, k, t, () => kws[i].classList.add('on')));
       once('ko', 3.25, t, () => el.querySelector('.kw').classList.add('out'));
       [...word.children].forEach((b, i) => once('w' + i, T.word + i * 0.035, t, () => b.classList.add('on')));
       once('tag', T.tag, t, () => el.querySelector('.tagl').classList.add('on'));
