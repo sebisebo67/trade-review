@@ -626,7 +626,7 @@ function tradeList(_, params) {
   // Group by trading day, newest first.
   const days = [];
   for (const t of list) { const d = t.date; if (!days.length || days[days.length - 1].d !== d) days.push({ d, ts: [] }); days[days.length - 1].ts.push(t); }
-  html(`${todo.length ? `<a class="review-cta" href="#review"><div><b>Review ${Math.min(5, todo.length)} trade${todo.length > 1 ? 's' : ''}</b><div class="small muted">${todo.length} waiting · pattern, plan and mistakes, one after another</div></div><span class="review-go">Start</span></a>` : ''}
+  html(`${todo.length ? `<a class="review-cta" href="#review"><div><b>${reviewLabel(reviewDay())}</b><div class="small muted">${todo.length} waiting in total · pattern, plan and mistakes, one after another</div></div><span class="review-go">Start</span></a>` : ''}
     <input id="q" class="search" placeholder="Search ticker, pattern, notes" value="${esc(q)}" style="width:100%" type="search" autocapitalize="off">
     <div class="qchips">${chip('f', '', 'All', !f && !pattern)}${chip('f', 'win', 'Winners', f === 'win')}${chip('f', 'loss', 'Losers', f === 'loss')}${chip('f', 'todo', `To review${todo.length ? ` <span class="n">${todo.length}</span>` : ''}`, f === 'todo')}${chip('f', 'none', 'No pattern', f === 'none')}${usedPats.length ? '<span class="ind-sep"></span>' : ''}${usedPats.map((pt) => chip('pattern', pt, esc(patternLabel(pt)), pattern === pt)).join('')}</div>
     ${heading ? `<div class="row between" style="margin:4px 0 8px"><b>${esc(heading)}</b><a href="#trades" class="small">Show all</a></div>` : ''}
@@ -652,8 +652,15 @@ function tradeRow(t) {
 }
 
 // Review mode: the trades waiting for a review, one after another.
+// One trading day at a time, the latest first, in the order the trades were taken.
+function reviewDay() {
+  const todo = filtered().filter(needsReview);
+  const day = todo.reduce((d, t) => (t.date > d ? t.date : d), '');
+  return { day, list: todo.filter((t) => t.date === day), waiting: todo.length };
+}
+const reviewLabel = ({ day, list }) => `Review ${fmtDay(day)} · ${list.length} trade${list.length > 1 ? 's' : ''}`;
 function reviewStart() {
-  const q = filtered().filter(needsReview).slice().reverse().slice(0, 5).map((t) => t.id);
+  const q = reviewDay().list.map((t) => t.id);
   if (!q.length) { location.replace('#trades'); return; }
   sessionStorage.setItem('rq', JSON.stringify({ ids: q, done: 0 }));
   location.replace('#trade/' + encodeURIComponent(q[0]) + '?review=1');
@@ -686,6 +693,32 @@ function tradeDetail(id, params) {
       <div class="r"><div class="c"><div class="k">Planned R:R</div><div class="v" id="t-rr">${rrCells(m)[0]}</div></div><div class="c"><div class="k">Realized R · risk</div><div class="v" id="t-r">${rrCells(m)[1]}</div></div></div>
     </div>
     <div class="bleed" id="chart-card"><div id="replay-slot"></div></div>
+    <h4 class="label sec">Review</h4>
+    <div class="card form">
+      <label>Pattern<select id="pattern">${patternOptions(tag.pattern)}</select></label>
+      ${noPatternsHint()}
+      <div id="checks"></div>
+      <div><div class="small muted" style="margin-bottom:6px">Plan respected?</div><div class="chips" id="plan">
+        <button type="button" class="chip" data-v="yes">✓ Yes</button><button type="button" class="chip" data-v="no">✗ No</button>
+        <span class="small muted" id="planauto" style="align-self:center"></span></div></div>
+      <div><div class="small muted" style="margin-bottom:6px">Mistakes</div><div class="chips" id="mistakes">${mistakesList().map((x) => `<button type="button" class="chip ${(tag.mistakes || []).includes(x) ? 'on bad' : ''}" data-v="${esc(x)}">${esc(x)}</button>`).join('')}</div></div>
+      <div class="row between stop-row"><span class="small muted" id="stopline"></span><button type="button" class="link-btn" id="onchart">Place it on the chart ↑</button></div>
+      <details class="fold more" id="more"><summary>Details <span class="muted small" id="more-sum"></span></summary>
+      <div class="form">
+      <div class="two">
+        <label>Stop price<input id="stop" inputmode="decimal" value="${esc(tag.stop ?? '')}" placeholder="e.g. ${num(t.side === 'short' ? t.entryPrice * 1.05 : t.entryPrice * 0.95, 2)}"></label>
+        <label>Target price<input id="target" inputmode="decimal" value="${esc(tag.target ?? '')}" placeholder="e.g. ${num(t.side === 'short' ? t.entryPrice * 0.9 : t.entryPrice * 1.1, 2)}"></label>
+      </div>
+      ${t.side === 'short' ? `<div class="two">
+        <label>Locate cost from your broker ($ total)<input id="locate" inputmode="decimal" value="${esc(tag.locate ?? '')}" placeholder="${t.costs.locateShared ? 'counted once per day' : `estimate ${num(t.costs.locate, 2)}`}"></label>
+        <label>Borrow fee ($ total)<input id="borrow" inputmode="decimal" value="${esc(tag.borrow ?? '')}" placeholder="${t.costs.nights ? 'estimate by rate' : 'day trade: 0'}"></label>
+      </div>
+      <div class="small muted" style="margin-top:-4px">Enter what your broker charged to replace the estimate (0 if no locate was needed). One locate covers all your shorts on ${esc(t.symbol)} that day, so enter it on one trade only.</div>` : ''}
+      <div><div class="small muted" style="margin-bottom:6px">Grade</div><div class="chips" id="grade">${['A', 'B', 'C'].map((g) => `<button type="button" class="chip ${tag.grade === g ? 'on' : ''}" data-v="${g}">${g}</button>`).join('')}</div></div>
+      <label>Notes<textarea id="notes" placeholder="What went well, what to fix…">${esc(tag.notes ?? '')}</textarea></label>
+      </div></details>
+      <div class="small muted" id="saved"></div>
+    </div>
     <div class="t-actions">
       <a class="btn primary" href="#sim?symbol=${encodeURIComponent(t.symbol)}&date=${t.date}">Re-trade this day in the simulator</a>
       <div class="row" style="gap:8px;flex-wrap:wrap">
@@ -693,30 +726,7 @@ function tradeDetail(id, params) {
         <a class="btn secondary" href="${C.tradingViewUrl(t)}" target="_blank" rel="noopener">TradingView ↗</a>
       </div>
     </div>
-    <h4 class="label sec">Review</h4>
-    <div class="card form">
-      <label>Pattern<select id="pattern">${patternOptions(tag.pattern)}</select></label>
-      ${noPatternsHint()}
-      <div id="checks"></div>
-      <div class="two">
-        <label>Stop price<input id="stop" inputmode="decimal" value="${esc(tag.stop ?? '')}" placeholder="e.g. ${num(t.side === 'short' ? t.entryPrice * 1.05 : t.entryPrice * 0.95, 2)}"></label>
-        <label>Target price<input id="target" inputmode="decimal" value="${esc(tag.target ?? '')}" placeholder="e.g. ${num(t.side === 'short' ? t.entryPrice * 0.9 : t.entryPrice * 1.1, 2)}"></label>
-      </div>
-      <button type="button" class="link-btn" id="onchart" style="align-self:flex-start">Place them on the chart ↑</button>
-      ${t.side === 'short' ? `<div class="two">
-        <label>Locate cost from your broker ($ total)<input id="locate" inputmode="decimal" value="${esc(tag.locate ?? '')}" placeholder="${t.costs.locateShared ? 'counted once per day' : `estimate ${num(t.costs.locate, 2)}`}"></label>
-        <label>Borrow fee ($ total)<input id="borrow" inputmode="decimal" value="${esc(tag.borrow ?? '')}" placeholder="${t.costs.nights ? 'estimate by rate' : 'day trade: 0'}"></label>
-      </div>
-      <div class="small muted" style="margin-top:-4px">Enter what your broker charged to replace the estimate (0 if no locate was needed). One locate covers all your shorts on ${esc(t.symbol)} that day, so enter it on one trade only.</div>` : ''}
-      <div><div class="small muted" style="margin-bottom:6px">Plan respected?</div><div class="chips" id="plan">
-        <button type="button" class="chip" data-v="yes">✓ Yes</button><button type="button" class="chip" data-v="no">✗ No</button>
-        <span class="small muted" id="planauto" style="align-self:center"></span></div></div>
-      <div><div class="small muted" style="margin-bottom:6px">Grade</div><div class="chips" id="grade">${['A', 'B', 'C'].map((g) => `<button type="button" class="chip ${tag.grade === g ? 'on' : ''}" data-v="${g}">${g}</button>`).join('')}</div></div>
-      <div><div class="small muted" style="margin-bottom:6px">Mistakes</div><div class="chips" id="mistakes">${mistakesList().map((x) => `<button type="button" class="chip ${(tag.mistakes || []).includes(x) ? 'on bad' : ''}" data-v="${esc(x)}">${esc(x)}</button>`).join('')}</div></div>
-      <label>Notes<textarea id="notes" placeholder="What went well, what to fix…">${esc(tag.notes ?? '')}</textarea></label>
-      <div class="small muted" id="saved"></div>
-    </div>
-    <div class="card" id="costs"></div>
+    <details class="card fold"><summary>Fees <span class="muted small" id="costs-sum"></span></summary><div id="costs"></div></details>
     ${t.fills.length ? `<details class="card fold"><summary>Fills <span class="muted small">${t.fills.length}</span></summary><div class="table-wrap"><table>
       <tr><th>Time</th><th>Side</th><th>Qty</th><th>Price</th><th>Fees</th></tr>
       ${t.fills.map((f) => `<tr><td>${fmtTime(f.time)}</td><td>${f.side}</td><td>${+f.qty.toFixed(4)}</td><td>${num(f.price, 4)}</td><td>${num(f.fees, 2)}</td></tr>`).join('')}
@@ -725,6 +735,12 @@ function tradeDetail(id, params) {
   `);
   const savedEl = document.getElementById('saved');
   const slot = document.getElementById('replay-slot');
+  // What the closed parts hold, so nothing has to be opened to check it.
+  const renderSummary = () => {
+    const tg = state.tags[t.id] || {}, r = C.tradeMetrics(trades.find((x) => x.id === t.id) || t, tg).realizedR;
+    document.getElementById('stopline').textContent = tg.stop ? `Stop ${tg.stop}${r == null ? '' : ` · ${r > 0 ? '+' : ''}${num(r, 2)}R`}` : 'No stop yet, so no R for this trade';
+    document.getElementById('more-sum').textContent = [tg.target && `target ${tg.target}`, tg.grade && `grade ${tg.grade}`, tg.notes && 'notes'].filter(Boolean).join(' · ') || 'prices, grade, notes';
+  };
   const persist = async () => {
     const v = (id) => document.getElementById(id).value.trim();
     const opt = (id) => (document.getElementById(id) ? v(id).replace(',', '.') : '');
@@ -743,6 +759,7 @@ function tradeDetail(id, params) {
     renderCosts(trades.find((x) => x.id === t.id) || t);
     renderPlan();
     [document.getElementById('t-rr').innerHTML, document.getElementById('t-r').innerHTML] = rrCells(mm);
+    renderSummary();
     slot.refreshPlan?.();
     savedEl.textContent = 'Saved' + (mm.plannedRR != null ? ` · planned R:R 1:${num(mm.plannedRR, 2)}` : '') + (mm.realizedR != null ? ` · realized ${num(mm.realizedR, 2)}R` : '');
   };
@@ -779,6 +796,7 @@ function tradeDetail(id, params) {
   document.getElementById('grade').onclick = (e) => { const b = e.target.closest('.chip'); if (!b) return; const was = b.classList.contains('on'); document.querySelectorAll('#grade .chip').forEach((x) => x.classList.remove('on')); if (!was) b.classList.add('on'); persist(); };
   document.getElementById('mistakes').onclick = (e) => { const b = e.target.closest('.chip'); if (!b) return; b.classList.toggle('on'); b.classList.toggle('bad', b.classList.contains('on')); persist(); };
   renderCosts(t);
+  renderSummary();
   const del = document.getElementById('del');
   if (del) del.onclick = async () => {
     if (!confirm('Delete this trade?')) return;
@@ -796,7 +814,7 @@ function tradeDetail(id, params) {
   };
   document.getElementById('onchart').onclick = () => {
     if (slot.openPlan?.()) document.getElementById('chart-card').scrollIntoView({ behavior: 'smooth', block: 'start' });
-    else document.getElementById('stop').focus(); // no chart for this day: type the price
+    else { document.getElementById('more').open = true; document.getElementById('stop').focus(); } // no chart for this day: type the price
   };
   mountReplay(slot, t, new Proxy({}, { get: (_, k) => state.tags[t.id]?.[k] }), state.settings, save, { bleed: true, onPlan });
   if (params?.get('review')) reviewBar(t);
@@ -1428,8 +1446,8 @@ function renderCosts(t) {
   if (!box) return;
   const c = t.costs;
   const row = (k, v, note = '') => (v ? `<tr><td>${k}${note ? ` <span class="muted small">${note}</span>` : ''}</td><td style="text-align:right">${money(-v)}</td></tr>` : '');
-  box.innerHTML = `<h2>Fees${c.simulated ? ' <span class="badge warn">includes estimates</span>' : ''}</h2>
-    <div class="table-wrap"><table>
+  document.getElementById('costs-sum').textContent = money(-c.total) + (c.simulated ? ' · includes estimates' : '');
+  box.innerHTML = `<div class="table-wrap"><table>
       ${row('Broker fees (from import)', c.broker)}
       ${row('Commission', c.commission, 'simulated')}
       ${row('SEC + FINRA TAF', c.regulatory, 'simulated')}
@@ -1910,12 +1928,12 @@ function simView(id, params) {
 
 // The single most useful next action, not a list.
 function nextStep() {
-  const unrev = trades.filter(needsReview).length;
+  const rd = reviewDay();
   const focus = focusPattern();
   const ex = focus ? state.library.filter((e) => e.pattern === focus).length : 0;
   let n = null;
   if (!state.settings.patterns.length) n = ['#playbook', 'Create your first pattern', 'Your playbook starts here'];
-  else if (unrev) n = ['#review', unrev > 5 ? `Review 5 of ${unrev} trades` : `Review ${unrev} trade${unrev > 1 ? 's' : ''}`, 'Pattern and plan respected, while it is fresh'];
+  else if (rd.waiting) n = ['#review', reviewLabel(rd), 'Pattern and plan respected, while it is fresh'];
   else if (!focus) n = ['#playbook', 'Choose your focus pattern', 'Master one setup before adding another'];
   else if (!(pbRules(focus).criteria || []).length) n = ['#pb/' + encodeURIComponent(focus), `Write the rules of ${focus}`, 'They become the checklist on your trades'];
   else if (ex < 10) n = ['#libadd?pattern=' + encodeURIComponent(focus), `Add an example of ${focus}`, `${ex}/10 examples studied`];
