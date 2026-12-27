@@ -87,6 +87,8 @@ const IC = {
   fwd: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 6.5L15 12l-5.5 5.5"/></svg>',
   restart: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 6v12M17.5 6.5L12 12l5.5 5.5"/></svg>',
   end: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 6v12M6.5 6.5L12 12l-5.5 5.5"/></svg>',
+  full: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 5h5v5M19 5l-5.5 5.5M10 19H5v-5M5 19l5.5-5.5"/></svg>',
+  shrink: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18.5 10.5h-5v-5M13.5 10.5L19 5M5.5 13.5h5v5M10.5 13.5L5 19"/></svg>',
 };
 export async function mountReplay(slot, trade, tag, settings, saveSettings, opts = {}) {
   let tf = settings.chartTf || '5';
@@ -95,7 +97,8 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
     <div class="spacer"></div>
     <div class="row between tf-row" style="flex-wrap:wrap;gap:8px">
       <div class="seg" id="tf">${Object.keys(TF).map((k) => `<button data-tf="${k}" class="${k === tf ? 'on' : ''}">${k}m</button>`).join('')}</div>
-      ${trade.noFills ? '<span></span>' : '<label class="small muted row" style="gap:6px"><input type="checkbox" id="blind" style="min-height:auto;width:auto"> Hide my trades</label>'}
+      ${trade.noFills ? '<span class="tf-blind"></span>' : '<label class="small muted row tf-blind" style="gap:6px"><input type="checkbox" id="blind" style="min-height:auto;width:auto"> Hide my trades</label>'}
+      <button class="fs-btn" id="fs" aria-label="Full screen" title="Full screen">${IC.full}</button>
     </div>
     <div class="ind-bar" id="inds" role="group" aria-label="Indicators and tools"></div>
     <div class="ind-panel" id="ind-panel" hidden></div>
@@ -202,9 +205,15 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
     }
     const panes = chart.panes();
     for (let k = panes.length - 1; k > pane; k--) chart.removePane(k);
-    chart.panes().forEach((pn, k) => { if (k > 0) pn.setHeight(92); });
     oscPanes = pane;
-    box.parentElement.style.setProperty('--osc', pane * 96 + 'px');
+    sizePanes();
+  };
+  // Oscillator panes are 92 px tall; in full screen on a short screen they shrink so the candles keep most of the room.
+  const sizePanes = () => {
+    if (!chart) return;
+    const h = fs ? Math.max(44, Math.min(92, Math.round(box.clientHeight * 0.2))) : 92;
+    chart.panes().forEach((pn, k) => { if (k > 0) pn.setHeight(h); });
+    box.parentElement.style.setProperty('--osc', oscPanes * (h + 4) + 'px');
   };
   const paintIndData = (full) => {
     for (const x of indSeries) {
@@ -274,13 +283,53 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
       avgSell: avg(sells), avgBuy: avg(buys), firstTime: sim.fills[0] ? new Date(sim.fills[0].time * 1000).toISOString().slice(11, 16) : null,
     };
     drawMarkers();
+    const wasFs = fs;
+    setFs(false);
     if (opts.onSimEnd) opts.onSimEnd(summary, slot.querySelector('#sim-sum'));
+    if (wasFs) requestAnimationFrame(() => slot.querySelector('#sim').scrollIntoView({ block: 'start' }));
   };
   const extBar = (b) => { const hm = (b.time % 86400) / 60; return hm < 570 || hm >= 960; }; // before 9:30 or from 16:00
   const bgPoint = (b) => ({ time: b.time, value: 1, color: opt('o-ext') && extBar(b) ? css('--ext-shade') || 'rgba(128,128,128,.12)' : 'rgba(0,0,0,0)' });
   const vwapPoint = (b) => (b.vwap != null ? { time: b.time, value: b.vwap } : { time: b.time });
 
-  const cleanup = () => { clearTimeout(timer); timer = null; if (chart) { chart.remove(); chart = null; } };
+  // ---- full screen: the chart and its controls fill the window. iPhone has no full-screen API for web pages,
+  // so this is a fixed layer; computers without a touch screen also hide the browser itself.
+  let fs = false, pageY = 0;
+  const setFs = (on) => {
+    if (on === fs) return;
+    fs = on;
+    if (on) pageY = window.scrollY;
+    if (on) slot.closest('.enter')?.classList.remove('enter'); // its finished animation would trap the layer under the tab bar
+    slot.classList.toggle('chart-fs', on);
+    const b = slot.querySelector('#fs');
+    if (!on) window.scrollTo(0, pageY); // the page got shorter while the chart was out of it
+    b.innerHTML = on ? IC.shrink : IC.full;
+    b.setAttribute('aria-label', on ? 'Exit full screen' : 'Full screen');
+    b.title = on ? 'Exit full screen (Esc)' : 'Full screen';
+    // Nothing to scroll behind the chart in full screen, so a finger can drag it in every direction.
+    if (chart) chart.applyOptions({ handleScroll: { vertTouchDrag: on } });
+    if (on) {
+      document.addEventListener('keydown', onFsKey);
+      document.addEventListener('fullscreenchange', onFsChange);
+      if (!navigator.maxTouchPoints) document.documentElement.requestFullscreen?.().catch(() => {});
+    } else {
+      document.removeEventListener('keydown', onFsKey);
+      document.removeEventListener('fullscreenchange', onFsChange);
+      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    }
+  };
+  const onFsChange = () => { if (!document.fullscreenElement) setFs(false); };
+  const onFsKey = (e) => {
+    if (e.key === 'Escape') { setFs(false); return; }
+    if (e.ctrlKey || e.metaKey || e.altKey || /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return;
+    const id = { ' ': 'pp', ArrowRight: 'sf', ArrowLeft: opts.sim ? null : 'sb' }[e.key]; // no going back in the simulator
+    if (!id) return;
+    e.preventDefault();
+    document.activeElement?.blur();
+    slot.querySelector('#' + id).click();
+  };
+
+  const cleanup = () => { setFs(false); clearTimeout(timer); timer = null; if (chart) { chart.remove(); chart = null; } };
   window.addEventListener('hashchange', cleanup, { once: true });
 
   const barSec = () => +tf * 60;
@@ -406,10 +455,10 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
     if (!chart) box.classList.add('skel');
     let res;
     try { res = await fetchBars(trade.symbol, trade.date, tf); }
-    catch (e) { stat.innerHTML = `<div class="note">${errorText(e)}</div>`; slot.querySelectorAll('button,select,#blind').forEach((x) => (x.disabled = true)); if (chart) { chart.remove(); chart = null; } box.style.display = 'none'; return; }
+    catch (e) { setFs(false); stat.innerHTML = `<div class="note">${errorText(e)}</div>`; slot.querySelectorAll('button,select,#blind').forEach((x) => (x.disabled = true)); if (chart) { chart.remove(); chart = null; } box.style.display = 'none'; return; }
     box.style.display = '';
     data = res.bars.map((b) => ({ time: toChartTime(new Date(b.t)), open: b.o, high: b.h, low: b.l, close: b.c, v: b.v }));
-    if (!data.length) { stat.textContent = 'Alpaca has no bars for this ticker and day.'; box.style.display = 'none'; return; }
+    if (!data.length) { setFs(false); stat.textContent = 'Alpaca has no bars for this ticker and day.'; box.style.display = 'none'; return; }
     // Session VWAP from 4:00 each day (typical price × volume).
     let curDay = '', pv = 0, vv = 0;
     for (const b of data) {
@@ -456,7 +505,7 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
         localization: trade.hideInfo ? { timeFormatter: (t) => new Date(t * 1000).toISOString().slice(11, 16) } : undefined,
         rightPriceScale: { scaleMargins: { top: 0.08, bottom: 0.25 } },
         // A vertical swipe on the chart scrolls the page; horizontal drag and pinch stay on the chart.
-        handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
+        handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: fs },
         handleScale: { mouseWheel: true, pinch: true, axisPressedMouseMove: { time: true, price: true }, axisDoubleClickReset: true },
       });
       bgS = chart.addSeries(HistogramSeries, { priceScaleId: 'bg', lastValueVisible: false, priceLineVisible: false, base: 0 });
@@ -467,7 +516,7 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
       markersApi = createSeriesMarkers(candles, []);
       buildIndSeries();
       chart.timeScale().subscribeVisibleLogicalRangeChange(() => requestAnimationFrame(drawRR));
-      new ResizeObserver(() => drawRR()).observe(box);
+      new ResizeObserver(() => { sizePanes(); requestAnimationFrame(drawRR); }).observe(box);
       chart.timeScale().subscribeVisibleLogicalRangeChange(onUserRange);
       box.__range = () => chart.timeScale().getVisibleLogicalRange();
       // The price axis: a vertical drag there rescales prices (like TradingView) instead of scrolling the page.
@@ -475,9 +524,9 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
       let axisTouch = false;
       box.addEventListener('touchstart', (e) => {
         axisTouch = e.touches.length === 1 && onAxis(e.touches[0].clientX);
-        chart.applyOptions({ handleScroll: { vertTouchDrag: axisTouch } });
+        chart.applyOptions({ handleScroll: { vertTouchDrag: axisTouch || fs } });
       }, { capture: true, passive: true });
-      const axisEnd = () => { if (axisTouch) { axisTouch = false; chart.applyOptions({ handleScroll: { vertTouchDrag: false } }); requestAnimationFrame(drawRR); } };
+      const axisEnd = () => { if (axisTouch) { axisTouch = false; chart.applyOptions({ handleScroll: { vertTouchDrag: fs } }); requestAnimationFrame(drawRR); } };
       box.addEventListener('touchend', axisEnd, { capture: true, passive: true });
       box.addEventListener('touchcancel', axisEnd, { capture: true, passive: true });
       box.addEventListener('touchmove', (e) => { if (axisTouch) { if (e.cancelable) e.preventDefault(); requestAnimationFrame(drawRR); } }, { capture: true, passive: false });
@@ -495,6 +544,7 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
     settings.chartTf = tf; saveSettings();
     load();
   };
+  slot.querySelector('#fs').onclick = () => setFs(!fs);
   slot.querySelector('#pp').onclick = () => (timer ? stop() : play());
   slot.querySelector('#sf').onclick = () => {
     stop();

@@ -636,3 +636,53 @@ body.reviewing { padding-bottom: calc(170px + var(--safe-b)); }
 .ins-prog { height: 3px; border-radius: 2px; background: var(--hair); margin: 10px 0 10px; overflow: hidden; }
 .ins-prog i { display: block; height: 100%; background: var(--accent); }
 .ins-foot { margin: 4px 0 10px; }
+
+/* ---------- Full-screen chart ---------- */
+.fs-btn { width: 36px; height: 36px; min-height: 0; padding: 0; flex: none; display: grid; place-items: center; border-radius: 999px; background: var(--surface-2); color: var(--ink-2); box-shadow: none; }
+.fs-btn svg { width: 18px; height: 18px; }
+.tf-blind { margin-left: auto; }
+html:has(.chart-fs) { overflow: hidden; }
+.chart-fs { position: fixed; inset: 0; z-index: 45; background: var(--page); touch-action: none; overscroll-behavior: contain;
+  padding: calc(8px + var(--safe-t)) env(safe-area-inset-right, 0px) calc(8px + var(--safe-b)) env(safe-area-inset-left, 0px);
+  display: grid; column-gap: 10px; row-gap: 8px; align-items: center;
+  grid-template-columns: auto minmax(0, 1fr) auto; grid-template-rows: auto auto minmax(0, 1fr) auto auto auto auto;
+  grid-template-areas: "seg blind fs" "ind ind ind" "chart chart chart" "rr rr rr" "ctl ctl ctl" "stat stat stat" "sim sim sim"; }
+.chart-fs > .spacer { display: none; }
+.chart-fs .tf-row { display: contents; }
+.chart-fs .seg { grid-area: seg; margin-left: 12px; }
+.chart-fs .tf-blind { grid-area: blind; justify-self: end; }
+.chart-fs .fs-btn { grid-area: fs; justify-self: end; margin-right: 12px; background: var(--surface-3); color: var(--ink); }
+.chart-fs .ind-bar { grid-area: ind; margin: 0 12px; touch-action: pan-x; }
+.chart-fs .chart-wrap { grid-area: chart; align-self: stretch; min-height: 0; }
+.chart-fs #lw { position: absolute !important; inset: 0; height: auto !important; border-radius: 0 !important; }
+.chart-fs .ind-panel { grid-area: chart; align-self: start; justify-self: center; z-index: 5; width: calc(100% - 24px); max-width: 560px; max-height: 100%; margin: 0; overflow-y: auto; touch-action: pan-y;
+  background: var(--surface-hi); box-shadow: var(--glass-shadow); }
+.chart-fs .rr-panel { grid-area: rr; margin: 0 12px; }
+.chart-fs .ctl-bar { grid-area: ctl; margin: 0 12px; }
+.chart-fs #rstat { grid-area: stat; margin: 0 12px !important; }
+.chart-fs .sim { grid-area: sim; margin: 0 12px; padding: 10px 12px; max-height: 38vh; overflow-y: auto; touch-action: pan-y; }
+.chart-fs .sim > .small { display: none; }
+.chart-fs .sim-pnl { font-size: 22px; margin: 0 0 4px; }
+.chart-fs .sim button { min-width: 64px; min-height: 40px; padding: 6px 10px; }
+/* Sideways phone, tablet or computer: one line of tools above, one line of controls below, the simulator on the right. */
+@media (min-width: 640px) {
+  .chart-fs { grid-template-columns: auto minmax(0, 1fr) auto auto auto; grid-template-rows: auto minmax(0, 1fr) auto auto;
+    grid-template-areas: "seg ind ind blind fs" "chart chart chart chart sim" "rr rr rr rr sim" "ctl ctl ctl ctl sim"; }
+  .chart-fs .ind-bar { margin: 0; }
+  .chart-fs .ctl-bar { flex-wrap: nowrap; justify-content: flex-start; }
+  .chart-fs #rstat { grid-area: ctl; justify-self: end; text-align: right; max-width: calc(100% - 550px); }
+  .chart-fs:has(.sim) #rstat { max-width: calc(100% - 416px); }
+  .chart-fs:has(.sim) .pill-sel { width: 134px; padding: 4px 20px 4px 12px; }
+  .chart-fs .sim button { min-width: 88px; padding: 6px 4px; font-size: 13px; white-space: nowrap; }
+  .chart-fs .sim { width: 232px; max-height: 100%; align-self: stretch; margin-left: 0; }
+  .chart-fs:not(:has(.sim)) { grid-template-areas: "seg ind ind blind fs" "chart chart chart chart chart" "rr rr rr rr rr" "ctl ctl ctl ctl ctl"; }
+  .chart-fs .rr-panel { display: flex; align-items: center; gap: 8px 20px; padding: 6px 12px; }
+  .chart-fs .rr-panel[hidden] { display: none; }
+  .chart-fs .rr-panel > .row { margin-top: 0 !important; }
+  .chart-fs .rr-sum, .chart-fs .rr-pick { flex: 1; }
+  .chart-fs .rr-panel > .small { margin-top: 0 !important; }
+}
+@media (max-height: 480px) {
+  .chart-fs { row-gap: 4px; padding-top: calc(4px + var(--safe-t)); padding-bottom: calc(4px + var(--safe-b)); }
+  .chart-fs .ctl { width: 34px; height: 34px; } .chart-fs .ctl.play { width: 38px; height: 38px; } .chart-fs .ctl-pill { padding: 2px 4px; }
+}
