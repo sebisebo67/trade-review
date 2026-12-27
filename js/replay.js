@@ -223,7 +223,8 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
     }
   };
   // Long / short position tool: entry, stop and target lines you drag with a finger, like TradingView.
-  const rr = { on: false, side: null, entry: null, stop: null, target: null, t0: null };
+  // plan: the tool edits the stop and target of the trade under review (opts.onPlan saves them). The entry is the real one.
+  const rr = { on: false, side: null, entry: null, stop: null, target: null, t0: null, plan: false };
   // ---- simulator state
   const sim = { pos: 0, avg: 0, realized: 0, fills: [], stop: null, firstRisk: null, ended: false, revealed: !opts.sim };
   const simFill = (side, qty, price = curPrice(), why = '') => {
@@ -373,8 +374,10 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
     if (!blind && entered) {
       const add = (price, color, title, style = LineStyle.Dashed) => { if (price > 0) lines.push(candles.createPriceLine({ price, color, lineWidth: 1, lineStyle: style, axisLabelVisible: true, title })); };
       add(trade.entryPrice, css('--ink-3') || '#888', 'entry', LineStyle.Dotted);
-      add(+tag?.stop, css('--neg-fill'), 'stop');
-      add(+tag?.target, css('--pos-fill'), 'target');
+      if (!rr.plan) { // while they are being placed, the handles show them
+        add(+tag?.stop, css('--neg-fill'), 'stop');
+        add(+tag?.target, css('--pos-fill'), 'target');
+      }
     }
     lvlLines.forEach((l) => candles.removePriceLine(l));
     lvlLines = [];
@@ -532,6 +535,7 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
       box.addEventListener('touchmove', (e) => { if (axisTouch) { if (e.cancelable) e.preventDefault(); requestAnimationFrame(drawRR); } }, { capture: true, passive: false });
       box.addEventListener('pointermove', (e) => { if (e.buttons && onAxis(e.clientX)) requestAnimationFrame(drawRR); });
     }
+    if (rr.plan) showEntry(); // new timeframe: the entry sits on another bar
     render(true);
     box.classList.remove('skel');
     if (res.feed === 'iex') stat.textContent += ' · IEX-only volume (partial)';
@@ -581,7 +585,8 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
   const paintInds = () => {
     const chip = (id, label, on, color = '') => `<button class="ind${on ? ' on' : ''}" data-i="${id}" aria-pressed="${on}">${color ? SW(color) : ''}${label}</button>`;
     slot.querySelector('#inds').innerHTML =
-      `<button class="ind${rr.on ? ' on rr-on' : ''}" data-i="rr" aria-pressed="${rr.on}">${RR_ICON}Long / Short</button><span class="ind-sep"></span>` +
+      (opts.onPlan ? `<button class="ind${rr.plan ? ' on rr-on' : ''}" data-i="plan" aria-pressed="${rr.plan}">${RR_ICON}My stop</button>` : '') +
+      `<button class="ind${rr.on && !rr.plan ? ' on rr-on' : ''}" data-i="rr" aria-pressed="${rr.on && !rr.plan}">${RR_ICON}Long / Short</button><span class="ind-sep"></span>` +
       inds().map((ind) => chip('x' + ind.id, I.label(ind), ind.on, ind.color)).join('') +
       chip('o-lvl', 'Levels', opt('o-lvl'), '#B39DFF') +
       chip('o-ext', 'Ext. hours', opt('o-ext')) + '<span class="ind-sep"></span>' +
@@ -629,7 +634,8 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
     const b = e.target.closest('button'); if (!b) return;
     const id = b.dataset.i;
     if (id === 'edit') { const p = slot.querySelector('#ind-panel'); p.hidden = !p.hidden; colorOpen = null; }
-    else if (id === 'rr') { rr.on = !rr.on; if (!rr.on) rr.side = null; drawRR(); }
+    else if (id === 'plan') { if (rr.plan) closePlan(); else openPlan(); }
+    else if (id === 'rr') { if (rr.plan) closePlan(); rr.on = !rr.on; if (!rr.on) rr.side = null; drawRR(); }
     else if (id.startsWith('x')) { const ind = findInd(id.slice(1)); ind.on = !ind.on; saveSettings(); rebuild(); }
     else { settings[OPT_KEY[id]] = !opt(id); saveSettings(); if (chart && data.length) render(true); }
     paintInds();
@@ -648,6 +654,54 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
     rr.t0 = Math.max(0, idx - 2);
     drawRR();
   };
+  // ---- Stop and target of the trade under review
+  // Go to the entry bar, so the stop is placed on what the chart showed at that moment.
+  const showEntry = () => {
+    const bt = fillMarks()[0].bt;
+    let i = data.length - 1;
+    while (i > 0 && data[i].time > bt) i--;
+    rr.t0 = i;
+    toBar(i);
+  };
+  // Keep the entry, stop and target in the visible price range.
+  const fitPlan = () => {
+    if (rr.plan) { // not while dragging: the scale would run away from the finger
+      const p = [rr.entry, rr.stop, rr.target].filter((v) => v != null);
+      rr.fit = { lo: Math.min(...p), hi: Math.max(...p) };
+    }
+    candles.applyOptions({ autoscaleInfoProvider: (original) => {
+      const info = original();
+      if (!rr.plan || !info?.priceRange) return info;
+      const { minValue, maxValue } = info.priceRange;
+      return { ...info, priceRange: { minValue: Math.min(minValue, rr.fit.lo), maxValue: Math.max(maxValue, rr.fit.hi) } };
+    } });
+    requestAnimationFrame(drawRR);
+  };
+  const openPlan = () => {
+    if (!chart || !data.length) return false;
+    stop();
+    const dir = trade.side === 'long' ? 1 : -1, entry = trade.entryPrice;
+    Object.assign(rr, { on: true, plan: true, side: trade.side, entry });
+    showEntry();
+    const saved = (v, sign) => (+v > 0 && (+v - entry) * sign > 0 ? +v : null);
+    const near = data.slice(Math.max(0, idx - 12), idx + 1);
+    const level = dir > 0 ? Math.min(...near.map((b) => b.low)) : Math.max(...near.map((b) => b.high));
+    rr.stop = saved(tag?.stop, -dir) ?? entry - dir * Math.max((entry - level) * dir, entry * 0.01);
+    rr.target = saved(tag?.target, dir);
+    fitPlan();
+    render(true);
+    paintInds();
+    return true;
+  };
+  const closePlan = () => {
+    Object.assign(rr, { on: false, plan: false, side: null, target: null });
+    fitPlan();
+    drawRR(); drawMarkers(); paintInds();
+  };
+  if (opts.onPlan) {
+    slot.openPlan = openPlan;
+    slot.refreshPlan = () => { if (chart && data.length) drawMarkers(); };
+  }
   let rrEls = null;
   const rrBuild = (layer) => {
     layer.innerHTML = `<div class="rr-zone p"></div><div class="rr-zone n"></div><div class="rr-line e"></div>
@@ -670,7 +724,7 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
           else if (rr.side === 'long' ? price > rr.entry : price < rr.entry) rr.target = price;
           drawRR();
         };
-        const up = () => { h.classList.remove('drag'); h.removeEventListener('pointermove', move); h.removeEventListener('pointerup', up); h.removeEventListener('pointercancel', up); };
+        const up = () => { h.classList.remove('drag'); if (rr.plan) fitPlan(); h.removeEventListener('pointermove', move); h.removeEventListener('pointerup', up); h.removeEventListener('pointercancel', up); };
         h.addEventListener('pointermove', move); h.addEventListener('pointerup', up); h.addEventListener('pointercancel', up);
       });
     });
@@ -685,16 +739,25 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
       panel.innerHTML = `<div class="rr-pick"><button class="rr-long" data-r="long">Long position</button><button class="rr-short" data-r="short">Short position</button></div><div class="small muted" style="margin-top:8px">Placed at the current price. Then drag the entry, stop and target handles.</div>`;
       return;
     }
-    const risk = Math.abs(rr.entry - rr.stop), reward = Math.abs(rr.target - rr.entry), ratio = risk ? reward / risk : 0;
+    const hasT = rr.target != null;
+    if (rr.plan) { rr.stop = +fmtP(rr.stop); if (hasT) rr.target = +fmtP(rr.target); } // show exactly what will be saved
+    const risk = Math.abs(rr.entry - rr.stop), reward = hasT ? Math.abs(rr.target - rr.entry) : 0, ratio = risk ? reward / risk : 0;
     const qty = opts.sim ? Math.max(1, parseInt(slot.querySelector('#sim-qty')?.value, 10) || 100) : (trade.qty || 100);
     const pct = (a) => (a / rr.entry * 100).toFixed(2) + '%';
-    panel.innerHTML = `<div class="rr-sum"><div><div class="k">${rr.side === 'long' ? 'Long' : 'Short'} · R:R</div><div class="v">1 : ${ratio.toFixed(2)}</div></div>
+    if (rr.plan) {
+      const res = !trade.open && risk ? trade.pnl / (risk * qty) : null;
+      panel.innerHTML = `<div class="rr-sum"><div><div class="k">Risk · ${qty} sh</div><div class="v neg">−$${(risk * qty).toFixed(2)}</div></div>
+          <div><div class="k">Result</div><div class="v ${res > 0 ? 'pos' : res < 0 ? 'neg' : ''}">${res == null ? '–' : (res < 0 ? '−' : res > 0 ? '+' : '') + Math.abs(res).toFixed(2) + 'R'}</div></div>
+          <div><div class="k">Planned R:R</div><div class="v">${hasT ? '1 : ' + ratio.toFixed(2) : '–'}</div></div></div>
+        <div class="row" style="gap:6px;margin-top:10px;flex-wrap:wrap"><span class="small muted">Target</span>${[1, 2, 3].map((r) => `<button class="ind" data-r="${r}">1:${r}</button>`).join('')}<button class="ind${hasT ? '' : ' on'}" data-r="notarget" aria-pressed="${!hasT}">None</button></div>
+        <div class="row" style="gap:8px;margin-top:12px"><button class="primary" style="flex:1" data-r="save">Save on this trade</button><button class="secondary" data-r="cancel">Cancel</button></div>`;
+    } else panel.innerHTML = `<div class="rr-sum"><div><div class="k">${rr.side === 'long' ? 'Long' : 'Short'} · R:R</div><div class="v">1 : ${ratio.toFixed(2)}</div></div>
         <div><div class="k">Risk · ${qty} sh</div><div class="v neg">−$${(risk * qty).toFixed(2)}</div></div><div><div class="k">Reward</div><div class="v pos">+$${(reward * qty).toFixed(2)}</div></div></div>
       <div class="row" style="gap:6px;margin-top:10px;flex-wrap:wrap">${[1, 2, 3].map((r) => `<button class="ind" data-r="${r}">1:${r}</button>`).join('')}<button class="ind add" data-r="flip">${rr.side === 'long' ? 'Make short' : 'Make long'}</button>${opts.sim ? '<button class="ind add" data-r="use">Use stop in sim</button>' : ''}<button class="ind add" data-r="clear">Remove</button></div>`;
     if (!chart) return;
     if (!rrEls || !layer.contains(rrEls.zp)) rrBuild(layer);
     const y = (p) => candles.priceToCoordinate(p);
-    const ye = y(rr.entry), ys = y(rr.stop), yt = y(rr.target);
+    const ye = y(rr.entry), ys = y(rr.stop), yt = hasT ? y(rr.target) : ye;
     const plotW = chart.timeScale().width() || box.clientWidth - 64, w = Math.min(plotW - 8, Math.max(150, plotW * 0.46));
     const x0 = Math.max(0, Math.min(plotW - w, chart.timeScale().logicalToCoordinate(rr.t0) ?? 0));
     const show = ye != null && ys != null && yt != null;
@@ -703,10 +766,12 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
     const put = (el, top, h) => { el.style.left = x0 + 'px'; el.style.width = w + 'px'; el.style.top = top + 'px'; if (h != null) el.style.height = h + 'px'; };
     put(rrEls.zp, Math.min(ye, yt), Math.abs(ye - yt)); put(rrEls.zn, Math.min(ye, ys), Math.abs(ye - ys)); put(rrEls.le, ye);
     const tag = (el, yy, text, above) => { el.textContent = text; el.style.left = (x0 + w - 6) + 'px'; el.style.top = yy + 'px'; el.style.transform = `translate(-100%, ${above ? 'calc(-100% - 4px)' : '4px'})`; };
-    tag(rrEls.tp, yt, `Target ${fmtP(rr.target)} · ${pct(reward)} · ${ratio.toFixed(2)}R`, yt < ye);
+    if (hasT) tag(rrEls.tp, yt, `Target ${fmtP(rr.target)} · ${pct(reward)} · ${ratio.toFixed(2)}R`, yt < ye);
     tag(rrEls.tn, ys, `Stop ${fmtP(rr.stop)} · ${pct(risk)}`, ys < ye);
-    rrEls.te.textContent = `Entry ${fmtP(rr.entry)}`; rrEls.te.style.left = (x0 + 6) + 'px'; rrEls.te.style.top = ye + 'px'; rrEls.te.style.transform = `translateY(${yt < ye ? '4px' : 'calc(-100% - 4px)'})`;
+    rrEls.te.textContent = `Entry ${fmtP(rr.entry)}`; rrEls.te.style.left = (x0 + 6) + 'px'; rrEls.te.style.top = ye + 'px'; rrEls.te.style.transform = `translateY(${(hasT ? yt < ye : ys > ye) ? '4px' : 'calc(-100% - 4px)'})`;
     const hx = x0 + 26;
+    for (const el of [rrEls.zp, rrEls.tp, rrEls.ht]) el.style.display = hasT ? '' : 'none';
+    rrEls.he.style.display = rr.plan ? 'none' : ''; // the real entry does not move
     [[rrEls.ht, yt], [rrEls.hs, ys], [rrEls.he, ye]].forEach(([el, yy]) => { el.style.left = (el === rrEls.he ? x0 + w - 26 : hx) + 'px'; el.style.top = yy + 'px'; });
   }
   slot.querySelector('#rr-panel').onclick = (e) => {
@@ -714,9 +779,12 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
     const r = b.dataset.r;
     if (r === 'long' || r === 'short') place(r);
     else if (r === 'clear') { rr.side = null; }
+    else if (r === 'cancel') closePlan();
+    else if (r === 'save') { const v = [fmtP(rr.stop), rr.target == null ? '' : fmtP(rr.target)]; closePlan(); opts.onPlan(...v); }
+    else if (r === 'notarget') { rr.target = null; fitPlan(); }
     else if (r === 'flip') { const d1 = rr.entry - rr.stop, d2 = rr.target - rr.entry; rr.side = rr.side === 'long' ? 'short' : 'long'; rr.stop = rr.entry + d1; rr.target = rr.entry - d2; }
     else if (r === 'use') { const st = slot.querySelector('#sim-stop'); if (st) { st.value = fmtP(rr.stop); st.dispatchEvent(new Event('change')); } }
-    else { const risk = Math.abs(rr.entry - rr.stop); rr.target = rr.side === 'long' ? rr.entry + risk * +r : rr.entry - risk * +r; }
+    else { const risk = Math.abs(rr.entry - rr.stop); rr.target = rr.side === 'long' ? rr.entry + risk * +r : rr.entry - risk * +r; if (rr.plan) fitPlan(); }
     drawRR();
   };
   paintInds();
