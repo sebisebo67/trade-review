@@ -192,9 +192,9 @@ function route() {
   const [name, arg] = path.split('/');
   const tab = { journal: 'journal', progress: 'journal', dash: 'journal', calendar: 'journal', trades: 'trades', trade: 'trades', review: 'trades', import: 'trades', add: 'trades',
     playbook: 'playbook', patterns: 'playbook', pb: 'playbook', library: 'playbook', lib: 'playbook', libadd: 'playbook', replay: 'train', train: 'train', sim: 'train',
-    community: 'community', settings: '', more: '' }[name] ?? 'journal';
+    settings: '', more: '' }[name] ?? 'journal';
   document.querySelectorAll('.tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
-  const views = { journal, progress: journal, community, dash: journal, calendar: journal, patterns: playbook, playbook, pb: pbDetail, replay: replayHub, train: replayHub, sim: simView,
+  const views = { journal, progress: journal, dash: journal, calendar: journal, patterns: playbook, playbook, pb: pbDetail, replay: replayHub, train: replayHub, sim: simView,
     trades: tradeList, trade: tradeDetail, review: reviewStart, more, settings: more, import: importView, add: addTrade, library, lib: libDetail, libadd: libAdd };
   const fn = views[name] || journal;
   document.getElementById('fpill').hidden = !(['journal', 'dash', 'calendar', 'trades', 'playbook', 'patterns', 'pb'].includes(name) || !views[name]);
@@ -465,21 +465,6 @@ function insightCard(limit) {
   </section>`);
 }
 
-// Community: the shared part of the app arrives in a later version.
-function community() {
-  setTitle('Community');
-  html(`<div class="card soon">
-    <div class="logo"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M3 13 L7 8 L10 10 L15 4" stroke="#14110B" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
-    <h3>Learn from every trade</h3>
-    <p class="muted small">Coming soon: open journals from traders who share everything.</p>
-    <ul>
-      <li>Leaderboard by week, month and year, in % return</li>
-      <li>Trader profiles: stats, best patterns, playbook, every trade</li>
-      <li>Replay their trades, or trade them blind yourself</li>
-      <li>Floors: private spaces with your own leaderboard and chat</li>
-      <li>Copy a pattern into your playbook</li>
-    </ul></div>`);
-}
 function detailStats() {
   const st = C.summarize(filtered(), state.tags);
   html(`<div class="grid">
@@ -832,7 +817,7 @@ function more() {
   html(`
     <h4 class="label sec">Account</h4>
     <div class="card form" id="syncstate"></div>
-    <div class="card form"><h2>Account size</h2><p class="small muted">Used to show your return in % on the Desk (and later on the leaderboard).</p>
+    <div class="card form"><h2>Account size</h2><p class="small muted">Used to show your return in % on the Desk.</p>
       <label>Account size ($)<input id="acct" inputmode="decimal" value="${esc(state.settings.accountSize || '')}" placeholder="e.g. 25000"></label></div>
     <h4 class="label sec">Appearance</h4>
     <div class="card row between"><b>Theme</b><div class="mini-seg" id="themeseg">${['system', 'dark', 'light'].map((m) => `<button data-t="${m}" class="${(localStorage.getItem('theme') || 'system') === m ? 'on' : ''}">${m[0].toUpperCase() + m.slice(1)}</button>`).join('')}</div></div>
