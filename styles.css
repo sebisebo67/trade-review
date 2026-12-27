@@ -14,6 +14,7 @@
   --card-shadow: inset 0 1px 0 rgba(255,255,255,.06), 0 12px 30px rgba(0,0,0,.35);
   --glass: rgba(22,24,29,.72); --glass-shadow: inset 0 1px 0 rgba(255,255,255,.07), 0 10px 30px rgba(0,0,0,.5);
   --ext-shade: rgba(255,255,255,.045);
+  --p0: #8B6CF0; --p1: #38B573; --p2: #BA7CE8; --p3: #D9485F; --p4: #12A5A0; --p5: #9BA628; --p6: #E0569B;
   --radius: 20px;
   --safe-b: env(safe-area-inset-bottom, 0px);
   --safe-t: env(safe-area-inset-top, 0px);
@@ -28,6 +29,7 @@
   --card-shadow: 0 1px 2px rgba(20,18,12,.04), 0 10px 28px rgba(20,18,12,.06);
   --glass: rgba(255,255,255,.78); --glass-shadow: inset 0 1px 0 rgba(255,255,255,.9), 0 10px 30px rgba(20,18,12,.12);
   --ext-shade: rgba(0,0,0,.04);
+  --p0: #6A45D0; --p1: #2FA060; --p2: #B565E0; --p3: #B8283F; --p4: #008F8A; --p5: #8A9512; --p6: #CC3D86;
 }
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) {
@@ -40,6 +42,7 @@
     --card-shadow: 0 1px 2px rgba(20,18,12,.04), 0 10px 28px rgba(20,18,12,.06);
     --glass: rgba(255,255,255,.78); --glass-shadow: inset 0 1px 0 rgba(255,255,255,.9), 0 10px 30px rgba(20,18,12,.12);
     --ext-shade: rgba(0,0,0,.04);
+    --p0: #6A45D0; --p1: #2FA060; --p2: #B565E0; --p3: #B8283F; --p4: #008F8A; --p5: #8A9512; --p6: #CC3D86;
   }
 }
 
@@ -357,7 +360,7 @@ details.fold[open] summary { margin-bottom: 10px; }
 .trow-h { display: flex; align-items: center; gap: 8px; }
 .trow .side-tag { font-size: 9.5px; padding: 2px 7px; }
 .trow .pat { display: flex; align-items: center; gap: 6px; margin-top: 3px; color: var(--ink-2); }
-.trow .pat::before { content: ''; width: 6px; height: 6px; border-radius: 3px; background: var(--accent); }
+.trow .pat::before { content: ''; width: 8px; height: 8px; border-radius: 4px; background: var(--pat, var(--ink-3)); }
 .trow .pat.none { color: var(--ink-3); }
 .trow .pat.none::before { background: transparent; box-shadow: inset 0 0 0 1.2px var(--ink-3); }
 .amt-col { text-align: right; }
@@ -450,7 +453,7 @@ input.search { padding-left: 38px; background: var(--surface-2) url("data:image/
 .pb-manage .dot { width: 3px; height: 3px; border-radius: 2px; background: var(--ink-3); }
 .link-btn { min-height: 32px; padding: 4px 6px; background: none; color: var(--ink-2); font-weight: 500; font-size: 13px; box-shadow: none; }
 .link-btn.neg { color: var(--neg); }
-.pat-link { color: var(--accent-text); text-decoration: none; display: inline-flex; align-items: center; gap: 6px; } .pat-link::before { content: ''; width: 6px; height: 6px; border-radius: 3px; background: var(--accent); }
+.pat-link { color: var(--accent-text); text-decoration: none; display: inline-flex; align-items: center; gap: 6px; } .pat-link::before { content: ''; width: 8px; height: 8px; border-radius: 4px; background: var(--pat, var(--ink-3)); }
 .step-n { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 9px; margin-right: 8px; background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent-text); font-size: 10.5px; letter-spacing: 0; }
 .drop { display: grid !important; justify-items: center; text-align: center; gap: 4px !important; padding: 26px 16px; border-radius: 16px; cursor: pointer;
   background: var(--surface-2); box-shadow: inset 0 0 0 1.5px var(--hair); color: var(--ink-3) !important; }
@@ -533,7 +536,7 @@ html, body { touch-action: pan-x pan-y; -webkit-text-size-adjust: 100%; }
   background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 16%, var(--surface)), var(--surface)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent); }
 .review-cta b { font-family: 'Space Grotesk', sans-serif; font-size: 15px; }
 .review-go { flex: none; padding: 8px 14px; border-radius: 999px; background: var(--accent); color: #17130A; font-weight: 600; font-size: 13px; }
-.qchips { display: flex; gap: 6px; align-items: center; overflow-x: auto; scrollbar-width: none; margin: 10px -18px 6px; padding: 0 18px; }
+.qchips { display: flex; gap: 6px; align-items: center; overflow-x: auto; scrollbar-width: none; margin: 10px -16px 6px; padding: 0 16px; }
 .qchips::-webkit-scrollbar { display: none; }
 .qchips .chip { flex: none; white-space: nowrap; min-height: 32px; padding: 6px 12px; font-size: 12.5px; display: inline-flex; align-items: center; gap: 6px; }
 .qchips .chip .n { font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 999px; background: var(--accent); color: #17130A; }
@@ -605,13 +608,6 @@ body.reviewing { padding-bottom: calc(170px + var(--safe-b)); }
 .mist .chip { min-height: 28px; padding: 4px 10px; font-size: 12px; margin: 0 6px 6px 0; display: inline-flex; }
 
 /* ---------- Weekly recap ---------- */
-.recap-card { display: flex; align-items: center; gap: 12px; width: 100%; padding: 13px 16px; border-radius: var(--radius); text-align: left; font-weight: 400; min-height: 0; color: var(--ink); }
-.recap-card .recap-ico { width: 20px; height: 20px; color: var(--accent-text); flex: none; }
-.recap-card .recap-ico svg { width: 20px; height: 20px; display: block; }
-.recap-card .grow { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.recap-card b { font-size: 15px; font-weight: 500; }
-.recap-card .recap-mini { display: flex; flex-direction: column; align-items: flex-end; font-weight: 500; }
-.recap-card .chev { color: var(--ink-3); }
 .recap-sheet { max-height: calc(100vh - 24px - var(--safe-t)); overflow-y: auto; }
 .recap-head { flex-wrap: nowrap; gap: 8px; margin-bottom: 10px; }
 .recap-head .icon-btn { font-size: 26px; line-height: 1; color: var(--ink); }
@@ -693,3 +689,45 @@ html:has(.chart-fs) { overflow: hidden; }
 .stop-row .link-btn { flex: none; }
 .more { border-top: 1px solid var(--hair); padding-top: 12px; }
 details.fold summary > span { margin-left: auto; margin-right: 10px; font-weight: 400; }
+
+/* ---------- Pattern colors: one per pattern, the same on every screen ---------- */
+.pat-0 { --pat: var(--p0); }
+.pat-1 { --pat: var(--p1); }
+.pat-2 { --pat: var(--p2); }
+.pat-3 { --pat: var(--p3); }
+.pat-4 { --pat: var(--p4); }
+.pat-5 { --pat: var(--p5); }
+.pat-6 { --pat: var(--p6); }
+.pat-x { --pat: var(--ink-3); }
+.pat-dot { display: inline-block; flex: none; width: 8px; height: 8px; border-radius: 4px; margin-right: 7px; background: var(--pat); vertical-align: 1px; }
+.qchips .pat-dot, .pc-name .pat-dot { margin-right: 0; }
+.pc-name .pat-dot { width: 10px; height: 10px; border-radius: 5px; }
+.pb-name .pat-dot { width: 14px; height: 14px; border-radius: 7px; margin-right: 10px; vertical-align: 3px; }
+.bars-pat .bar-row { grid-template-columns: 128px 1fr 58px 64px; }
+
+/* ---------- Journal: two lines per trade ---------- */
+.trow > div:first-child { min-width: 0; }
+.trow .amt-col { flex: none; }
+.trow .line { margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.trow .line .pn { color: var(--ink-2); }
+
+/* ---------- Desk: the week first, two columns on a tablet ---------- */
+.week { padding: 14px 16px 16px; }
+.week-h { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 12px; }
+.week-t { font-size: 26px; font-weight: 500; letter-spacing: -.6px; line-height: 1.25; }
+.week-recap { min-height: 36px; padding: 6px 14px; border-radius: 999px; font-size: 13px; }
+.week .day { min-height: 50px; display: flex; flex-direction: column; justify-content: space-between; }
+.week .day:not(.has) .p { color: var(--ink-3); font-weight: 400; }
+@media (min-width: 740px) {
+  main:has(.desk-cols) { max-width: 1180px; }
+  .desk-cols { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); grid-template-rows: auto 1fr; gap: 0 18px; align-items: start; }
+  #d-main { grid-column: 1; grid-row: 1 / span 2; }
+  #d-week { grid-column: 2; grid-row: 1; }
+  #d-side { grid-column: 2; grid-row: 2; }
+  .pcards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 14px; }
+  .pcards .pcard { height: 100%; }
+}
+
+/* ---------- Playbook cards ---------- */
+.pc-top .spark { width: 112px; height: 36px; }
+.pc-none { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--hair); font-size: 12px; color: var(--ink-3); }
