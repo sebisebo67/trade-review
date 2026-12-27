@@ -191,11 +191,11 @@ function route() {
   const params = new URLSearchParams(query || '');
   const [name, arg] = path.split('/');
   const tab = { journal: 'journal', progress: 'journal', dash: 'journal', calendar: 'journal', trades: 'trades', trade: 'trades', review: 'trades', import: 'trades', add: 'trades',
-    playbook: 'playbook', patterns: 'playbook', pb: 'playbook', library: 'playbook', lib: 'playbook', libadd: 'playbook', replay: 'train', train: 'train', sim: 'train',
+    playbook: 'playbook', patterns: 'playbook', pb: 'playbook', library: 'playbook', lib: 'playbook', libadd: 'playbook', libimport: 'playbook', replay: 'train', train: 'train', sim: 'train',
     community: 'community', settings: '', more: '' }[name] ?? 'journal';
   document.querySelectorAll('.tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
   const views = { journal, progress: journal, community, dash: journal, calendar: journal, patterns: playbook, playbook, pb: pbDetail, replay: replayHub, train: replayHub, sim: simView,
-    trades: tradeList, trade: tradeDetail, review: reviewStart, more, settings: more, import: importView, add: addTrade, library, lib: libDetail, libadd: libAdd };
+    trades: tradeList, trade: tradeDetail, review: reviewStart, more, settings: more, import: importView, add: addTrade, library, lib: libDetail, libadd: libAdd, libimport: libImport };
   const fn = views[name] || journal;
   document.getElementById('fpill').hidden = !(['journal', 'dash', 'calendar', 'trades', 'playbook', 'patterns', 'pb'].includes(name) || !views[name]);
   paintFilterPill();
@@ -952,6 +952,7 @@ function importView() {
     <div class="card">
       <details open><summary><b>TradingView (paper or live account)</b></summary><p class="small">On a computer, open the trading panel under the chart (Paper Trading or your connected broker), go to <b>Order History</b>, open the column settings and turn on all columns, then use the download icon (top-right of the table) and pick Order history.</p></details>
       <p class="small muted">Re-importing the same file is safe: fills already in the app are skipped.</p>
+      <p class="small muted">Setups you did not take? <a href="#libimport">Import potential trades</a> into your playbook instead.</p>
     </div>
     <h4 class="label sec"><span class="step-n">2</span>Choose the file</h4>
     <div class="card form">
@@ -1172,6 +1173,26 @@ const libAsTrade = (e) => ({
   id: 'lib_' + e.id, symbol: e.symbol, exchange: e.exchange || '', date: e.date,
   entryTime: e.date + 'T09:30:00', exitTime: null, fills: [], noFills: true, side: 'short', qty: 0, entryPrice: 0,
 });
+// Examples of a pattern: potential trades and charts from the library, plus every real trade tagged with it.
+// A real trade not in the library has no id. Potential = no real trade on that ticker that day.
+function examples(match) {
+  const out = state.library.filter((e) => match(e.pattern)).map((e) => ({ ...e }));
+  const seen = new Set(out.map((e) => e.symbol + '|' + e.date));
+  for (const t of trades) {
+    const p = state.tags[t.id]?.pattern, k = t.symbol + '|' + t.date;
+    if (!p || p === C.IMPULSE || !match(p) || seen.has(k)) continue;
+    seen.add(k);
+    out.push({ id: '', tradeId: t.id, symbol: t.symbol, date: t.date, exchange: t.exchange || '', pattern: p });
+  }
+  for (const e of out) {
+    const tr = tradesOn(e.symbol, e.date);
+    e.traded = tr.length > 0;
+    e.pnl = tr.reduce((a, t) => a + (t.open ? 0 : t.pnl), 0);
+  }
+  return out.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : a.symbol < b.symbol ? -1 : 1));
+}
+const exampleLink = (e) => (e.id ? '#lib/' + encodeURIComponent(e.id) : '#trade/' + encodeURIComponent(e.tradeId));
+const libId = () => 'l' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const tradesOn = (symbol, date) => trades.filter((t) => t.symbol === symbol && t.date === date);
 
 function library(_, params) {
@@ -1179,35 +1200,33 @@ function library(_, params) {
   const pat = params.get('pattern') || '';
   const q = (params.get('q') || '').toUpperCase();
   const tradedF = params.get('traded') || '';
-  let list = state.library.slice();
+  const all = examples(() => true);
+  let list = all;
   if (pat === '__none') list = list.filter((e) => !e.pattern);
   else if (pat) list = list.filter((e) => e.pattern === pat || C.patternGroup(e.pattern) === pat);
   if (q) list = list.filter((e) => e.symbol.includes(q));
-  if (tradedF) list = list.filter((e) => (tradesOn(e.symbol, e.date).length > 0) === (tradedF === 'yes'));
-  list.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : a.symbol < b.symbol ? -1 : 1));
+  if (tradedF) list = list.filter((e) => e.traded === (tradedF === 'yes'));
   // pattern filter options with counts
-  const count = (p, grp) => state.library.filter((e) => (grp ? C.patternGroup(e.pattern) === p : e.pattern === p)).length;
-  let opts = `<option value="">All patterns (${state.library.length})</option>`;
+  const count = (p, grp) => all.filter((e) => (grp ? C.patternGroup(e.pattern) === p : e.pattern === p)).length;
+  let opts = `<option value="">All patterns (${all.length})</option>`;
   for (const g of state.settings.patterns) {
     opts += `<option value="${esc(g.group)}" ${pat === g.group ? 'selected' : ''}>${esc(g.group)} (${count(g.group, true)})</option>`;
     for (const it of g.items) { const v = g.group + ' / ' + it; opts += `<option value="${esc(v)}" ${pat === v ? 'selected' : ''}>  › ${esc(it)} (${count(v)})</option>`; }
   }
-  opts += `<option value="__none" ${pat === '__none' ? 'selected' : ''}>No pattern (${state.library.filter((e) => !e.pattern).length})</option>`;
+  opts += `<option value="__none" ${pat === '__none' ? 'selected' : ''}>No pattern (${all.filter((e) => !e.pattern).length})</option>`;
   html(`<input id="lq" class="search" type="search" placeholder="Search ticker" value="${esc(q)}" autocapitalize="characters" style="width:100%;margin-bottom:10px">
     <div class="row" style="margin-bottom:12px;gap:6px">
       <select id="lp" class="pill-sel" style="flex:1;min-width:0">${opts}</select>
-      <select id="lt" class="pill-sel"><option value="">Traded or not</option><option value="yes" ${tradedF === 'yes' ? 'selected' : ''}>I traded it</option><option value="no" ${tradedF === 'no' ? 'selected' : ''}>Not traded</option></select>
+      <select id="lt" class="pill-sel"><option value="">Past and potential</option><option value="yes" ${tradedF === 'yes' ? 'selected' : ''}>Past trades</option><option value="no" ${tradedF === 'no' ? 'selected' : ''}>Potential trades</option></select>
     </div>
-    ${state.library.length ? `<div class="small muted" style="margin-bottom:8px">${list.length} chart${list.length === 1 ? '' : 's'}</div>` : ''}
+    <div class="row between" style="margin-bottom:8px"><span class="small muted">${all.length ? `${list.length} chart${list.length === 1 ? '' : 's'}` : ''}</span><a class="small" href="#libimport">Import potential trades</a></div>
     <div class="list">${list.map((e) => {
-      const tr = tradesOn(e.symbol, e.date);
-      const pnl = tr.reduce((s, t) => s + (t.open ? 0 : t.pnl), 0);
-      return `<a class="item trow" href="#lib/${encodeURIComponent(e.id)}">
-        <div><div class="trow-h"><span class="sym">${esc(e.symbol)}</span>${tr.length ? '<span class="side-tag">traded</span>' : ''}</div>
+      return `<a class="item trow" href="${exampleLink(e)}">
+        <div><div class="trow-h"><span class="sym">${esc(e.symbol)}</span><span class="side-tag${e.traded ? '' : ' pot'}">${e.traded ? 'traded' : 'potential'}</span></div>
         <div class="meta">${fmtDate(e.date)}</div>
         <div class="meta pat ${e.pattern ? '' : 'none'}">${e.pattern ? esc(patternLabel(e.pattern)) : 'No pattern yet'}</div></div>
-        <div class="amt-col"><div class="amt ${cls(pnl)}">${tr.length ? money(pnl) : '<span class="muted">›</span>'}</div></div></a>`;
-    }).join('') || `<div class="empty-state">${state.library.length ? 'No charts match these filters.' : '<h3>Your library is empty</h3><p>Add any ticker on any date, even one you never traded, to build your playbook.</p><a class="btn primary" href="#libadd">Add a chart</a>'}</div>`}</div>`);
+        <div class="amt-col"><div class="amt ${e.traded ? cls(e.pnl) : ''}">${e.traded ? money(e.pnl) : '<span class="muted">›</span>'}</div></div></a>`;
+    }).join('') || `<div class="empty-state">${all.length ? 'No charts match these filters.' : '<h3>Your library is empty</h3><p>Add any ticker on any date, even one you never traded, to build your playbook.</p><a class="btn primary" href="#libadd">Add a potential trade</a>'}</div>`}</div>`);
   const go = () => {
     const p = new URLSearchParams();
     const v = (id) => document.getElementById(id).value.trim();
@@ -1224,9 +1243,10 @@ function symbolSuggestions() {
 }
 
 function libAdd(_, params) {
-  setTitle('Add to library');
+  setTitle(params.get('symbol') ? 'Add to library' : 'Potential trade');
   const today = isoDate(new Date());
-  html(`<h4 class="label sec" style="margin-top:4px">Chart</h4><div class="card form">
+  html(`<p class="small muted" style="margin:0 4px 12px">For your playbook and practice only: nothing here counts in your P&amp;L or statistics. Have several? <a href="#libimport${params.get('pattern') ? '?pattern=' + encodeURIComponent(params.get('pattern')) : ''}">Import a list</a>.</p>
+  <h4 class="label sec" style="margin-top:4px">Chart</h4><div class="card form">
     <label>Ticker<div class="ac"><input id="ls" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Type a ticker or company name" value="${esc(params.get('symbol') || '')}"><div class="ac-list" id="aclist" hidden></div></div></label>
     <div class="small muted" id="lsinfo"></div>
     <label>Date<input id="ld" type="date" max="${today}" value="${esc(params.get('date') || '')}"></label>
@@ -1270,7 +1290,7 @@ function libAdd(_, params) {
     const dup = state.library.find((e) => e.symbol === symbol && e.date === date);
     if (dup && !confirm(`${symbol} on ${date} is already in the library. Add it again?`)) return;
     const e = {
-      id: 'l' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5),
+      id: libId(),
       symbol, date, exchange,
       pattern: document.getElementById('lpat').value,
       notes: document.getElementById('ln').value,
@@ -1280,6 +1300,78 @@ function libAdd(_, params) {
     G.logActivity(state.settings, 'lib'); if (e.pattern) G.logActivity(state.settings, 'lib:' + e.pattern);
     await save();
     location.hash = '#lib/' + encodeURIComponent(e.id);
+  };
+}
+
+// Import a list of potential trades (pasted, or a CSV) into the library. Never creates a trade.
+function libImport(_, params) {
+  setTitle('Potential trades');
+  const today = isoDate(new Date());
+  html(`<p class="small muted" style="margin:0 4px 12px">Setups you did not take. They feed your playbook, the replay and the simulator, and never count in your P&amp;L or statistics.</p>
+  <h4 class="label sec" style="margin-top:4px">Your list</h4><div class="card form">
+    <label>One per line: ticker, date, pattern, notes<span class="hint">Pattern and notes are optional. A CSV with column names or a TradingView watchlist works too.</span>
+      <textarea id="pt" rows="7" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="ABCD, 2026-11-03, Gap up short, rejected at VWAP&#10;WXYZ, 2026-11-05"></textarea></label>
+    <label class="btn secondary" style="cursor:pointer">Choose a CSV or text file<input type="file" id="pf" accept=".csv,.txt,text/csv,text/plain" hidden></label>
+    <label id="pfmt" hidden>Dates are written<select id="pdf"><option value="dmy">Day / month / year</option><option value="mdy">Month / day / year</option></select></label>
+  </div>
+  <h4 class="label sec">When a line does not say</h4><div class="card form">
+    <div class="two"><label>Date<input id="pd" type="date" max="${today}"></label>
+    <label>Pattern<select id="pp">${patternOptions(params.get('pattern') || '')}</select></label></div>
+  </div>
+  <div id="pprev"></div>
+  <button id="pgo" class="primary" style="width:100%;margin-top:12px" disabled>Import</button>`);
+  const $ = (id) => document.getElementById(id);
+  let ready = [];
+  const refresh = () => {
+    const text = $('pt').value;
+    const opts = { date: $('pd').value, pattern: $('pp').value, today };
+    const auto = C.parsePotential(text, opts);
+    $('pfmt').hidden = !auto.ambiguous;
+    const r = auto.ambiguous ? C.parsePotential(text, { ...opts, dayFirst: $('pdf').value === 'dmy' }) : auto;
+    // Use the existing pattern name whatever the capitals; other names become new patterns.
+    const names = new Map(state.settings.patterns.map((g) => [g.group.toLowerCase(), g.group]));
+    const fresh = [];
+    const have = new Set(state.library.map((e) => [e.symbol, e.date, e.pattern].join('|')));
+    ready = []; let dup = 0;
+    for (const e of r.entries) {
+      const k = e.pattern.toLowerCase();
+      if (k && !names.has(k)) { names.set(k, e.pattern); fresh.push(e.pattern); }
+      e.pattern = k ? names.get(k) : '';
+      const id = [e.symbol, e.date, e.pattern].join('|');
+      if (have.has(id)) { dup++; continue; }
+      have.add(id); ready.push(e);
+    }
+    ready.fresh = fresh.filter((p) => ready.some((e) => e.pattern === p));
+    const traded = ready.filter((e) => tradesOn(e.symbol, e.date).length).length;
+    $('pprev').innerHTML = r.orders ? '<div class="note">This is an order history, so these are trades you took. <a href="#import">Import it as real trades</a>.</div>'
+      : !text.trim() ? '' : `<h4 class="label sec">Preview</h4><div class="card">
+      <b>${ready.length} to import</b>${dup ? `<div class="small muted">${dup} already in your library, skipped</div>` : ''}
+      ${traded ? `<div class="small muted">${traded} on a day you traded that ticker: shown as traded</div>` : ''}
+      ${ready.fresh.length ? `<div class="small muted">New patterns to create: ${ready.fresh.map(esc).join(', ')}</div>` : ''}
+      ${r.skipped.length ? `<div class="small neg">${r.skipped.length} line${r.skipped.length === 1 ? '' : 's'} left out: ${r.skipped.slice(0, 4).map((x) => `${esc(x.text)} (${esc(x.reason)})`).join(', ')}${r.skipped.length > 4 ? '…' : ''}</div>` : ''}
+      ${ready.length ? `<div class="table-wrap" style="margin-top:8px"><table><tr><th>Ticker</th><th>Date</th><th>Pattern</th></tr>${ready.slice(0, 8).map((e) => `<tr><td>${esc(e.symbol)}</td><td>${fmtDate(e.date)}</td><td>${esc(patternLabel(e.pattern)) || '–'}</td></tr>`).join('')}</table></div>${ready.length > 8 ? `<div class="small muted">and ${ready.length - 8} more</div>` : ''}` : ''}</div>`;
+    $('pgo').disabled = !ready.length;
+    $('pgo').textContent = ready.length ? `Import ${ready.length} potential trade${ready.length === 1 ? '' : 's'}` : 'Import';
+  };
+  $('pt').addEventListener('input', refresh);
+  ['pd', 'pp', 'pdf'].forEach((id) => $(id).addEventListener('change', refresh));
+  $('pf').onchange = async (ev) => {
+    const f = ev.target.files[0]; if (!f) return;
+    const text = await f.text();
+    if (text.startsWith('PK')) { $('pprev').innerHTML = '<div class="note">This is an Excel file. Export it as CSV first, or paste the cells above.</div>'; return; }
+    $('pt').value = text; ev.target.value = ''; refresh();
+  };
+  $('pgo').onclick = async () => {
+    refresh();
+    if (!ready.length) return;
+    const n = ready.length, created = new Date().toISOString();
+    for (const p of ready.fresh) state.settings.patterns.push({ group: p, items: [] });
+    for (const e of ready) state.library.push({ id: libId(), ...e, created });
+    const pats = [...new Set(ready.map((e) => e.pattern))];
+    ready = []; $('pgo').disabled = true;
+    await save();
+    location.hash = pats.length === 1 && pats[0] ? '#pb/' + encodeURIComponent(pats[0]) : '#library?traded=no';
+    toast(`${n} potential trade${n === 1 ? '' : 's'} added`);
   };
 }
 
@@ -1352,7 +1444,7 @@ function libDetail(id) {
     <div class="t-head">
       <div class="label">${fmtDate(e.date)} · Library</div>
       <div class="pb-name" style="margin:8px 0 6px">${esc(e.symbol)}</div>
-      <div class="pb-meta">${e.pattern ? `<a class="pat-link" href="#pb/${encodeURIComponent(e.pattern)}">${esc(patternLabel(e.pattern))}</a>` : '<span>No pattern yet</span>'}<span>${tr.length ? `Traded · <b class="${cls(tr.reduce((s2, t) => s2 + (t.open ? 0 : t.pnl), 0))}">${money(tr.reduce((s2, t) => s2 + (t.open ? 0 : t.pnl), 0))}</b>` : 'Not traded'}</span></div>
+      <div class="pb-meta">${e.pattern ? `<a class="pat-link" href="#pb/${encodeURIComponent(e.pattern)}">${esc(patternLabel(e.pattern))}</a>` : '<span>No pattern yet</span>'}<span>${tr.length ? `Traded · <b class="${cls(tr.reduce((s2, t) => s2 + (t.open ? 0 : t.pnl), 0))}">${money(tr.reduce((s2, t) => s2 + (t.open ? 0 : t.pnl), 0))}</b>` : 'Potential trade · not in your P&amp;L'}</span></div>
     </div>
     <div class="bleed" id="chart-card"><div id="replay-slot"></div></div>
     <div class="t-actions">
@@ -1503,7 +1595,7 @@ function playbook() {
     const key = g.group;
     const trs = list.filter((t) => matchesPattern(state.tags[t.id]?.pattern, key, true));
     const st = C.summarize(trs, state.tags);
-    const exs = state.library.filter((e) => matchesPattern(e.pattern, key, true));
+    const pot = examples((p) => matchesPattern(p, key, true)).filter((e) => !e.traded).length;
     const sims = state.sims.filter((x) => matchesPattern(x.pattern, key, true));
     const simTot = sims.reduce((a, x) => a + x.pnl, 0);
     const hasRules = (pbRules(key).criteria || []).length;
@@ -1519,7 +1611,7 @@ function playbook() {
         <div class="pc-meta">${hasRules ? `<span>${hasRules} rule${hasRules > 1 ? 's' : ''}</span>` : '<span class="warn-t">No rules yet</span>'}${st.count ? `<span class="edge ${edge.cls}">${edge.text}</span>` : ''}</div></div>
       </a>
       <div class="pc-stats">
-        <div><div class="k">Charts</div><div class="v">${exs.length}</div></div>
+        <div><div class="k">Potential</div><div class="v">${pot || '–'}</div></div>
         <div><div class="k">Practice</div><div class="v">${sims.length ? `${sims.length} <span class="${cls(simTot)} s">${moneyShort(simTot)}</span>` : '–'}</div></div>
         <div><div class="k">Real trades</div><div class="v">${st.count || '–'}${st.count ? ` <span class="s muted">${pct(st.winRate)}</span>` : ''}</div></div>
         <div><div class="k">Avg / trade</div><div class="v ${cls(st.avgPnl)}">${st.count && st.avgPnl != null ? moneyShort(st.avgPnl) : '–'}</div></div>
@@ -1527,8 +1619,9 @@ function playbook() {
       ${subs ? `<div class="pc-subs">${subs}</div>` : ''}
     </div></div>`;
   };
+  const nEx = examples(() => true).length;
   const imp = C.summarize(list.filter((t) => state.tags[t.id]?.pattern === C.IMPULSE), state.tags);
-  html(`<div class="pb-top"><a class="lib-mini" href="#library"><b>${state.library.length}</b> chart${state.library.length === 1 ? '' : 's'} in your library ›</a>${newBtn}</div>
+  html(`<div class="pb-top"><a class="lib-mini" href="#library"><b>${nEx}</b> chart${nEx === 1 ? '' : 's'} in your library ›</a>${newBtn}</div>
     ${fp ? '' : '<p class="small muted" style="margin:4px 4px 12px">Tip: open a pattern and tap “Make it my focus” to master one setup at a time.</p>'}
     ${ordered.map(card).join('')}
     ${imp.count ? `<a class="card lib-link" href="#pb/${C.IMPULSE}"><div><div class="k">Off-plan / impulse</div><b class="${cls(imp.total)}">${money(imp.total)}</b> <span class="muted small">· ${imp.count} trades · win ${pct(imp.winRate)}</span></div><span class="chev">›</span></a>` : ''}`);
@@ -1589,20 +1682,17 @@ function pbDetail(key, params) {
   const followed = list.filter((t) => planStatus(t) === 'followed');
   const broken = list.filter((t) => planStatus(t) === 'broken');
   const sf = C.summarize(followed, state.tags), sb = C.summarize(broken, state.tags);
-  const ex = state.library.filter((e) => matchesPattern(e.pattern, key, isGroup)).sort((a, b) => (a.date < b.date ? 1 : -1));
+  const ex = examples((p) => matchesPattern(p, key, isGroup));
+  const nPot = ex.filter((e) => !e.traded).length;
   const sims = state.sims.filter((x) => matchesPattern(x.pattern, key, isGroup)).sort((a, b) => (a.created < b.created ? 1 : -1));
   const simTot = sims.reduce((a, x) => a + x.pnl, 0), simWins = sims.filter((x) => x.pnl > 0).length;
   const simRs = sims.filter((x) => x.r != null);
   const impulse = key === C.IMPULSE;
   const isFocus = key === focusPattern();
-  const simsOf = (e) => state.sims.filter((x) => x.libId === e.id);
-  const exCard = (e) => { const n = simsOf(e).length; return `<a class="ex-tile" href="#lib/${encodeURIComponent(e.id)}">
-    <div class="ex-info"><div><b>${esc(e.symbol)}</b></div><div class="ex-date">${fmtDate(e.date)}</div>${e.pattern !== key ? `<div class="ex-sub">${esc(patternLabel(e.pattern))}</div>` : ''}</div>
+  const simsOf = (e) => state.sims.filter((x) => (e.id && x.libId ? x.libId === e.id : x.symbol === e.symbol && x.date === e.date));
+  const exCard = (e) => { const n = simsOf(e).length; return `<a class="ex-tile" href="${exampleLink(e)}">
+    <div class="ex-info"><div><b>${esc(e.symbol)}</b></div><div class="ex-date">${fmtDate(e.date)}</div>${e.pattern !== key ? `<div class="ex-sub">${esc(patternLabel(e.pattern))}</div>` : ''}<div class="ex-kind">${e.traded ? `Traded · <b class="${cls(e.pnl)}">${money(e.pnl)}</b>` : '<span class="pot">Potential</span>'}</div></div>
     ${n ? `<span class="ex-badge">${n} sim${n > 1 ? 's' : ''}</span>` : ''}</a>`; };
-  // Real trades of this pattern that are not in the library yet: the best ones make good examples.
-  const inLib = new Set(state.library.map((e) => e.symbol + '|' + e.date));
-  const sugg = impulse ? [] : list.filter((t) => !t.open && t.pnl > 0 && !inLib.has(t.symbol + '|' + t.date)).sort((a, b) => b.pnl - a.pnl)
-    .filter((t, i, arr) => arr.findIndex((x) => x.symbol === t.symbol && x.date === t.date) === i).slice(0, 3);
   // Real results: by hour of entry, and the mistakes that come back most.
   const hours = {}; for (const t of list) { if (t.open || !t.entryTime) continue; const h = +t.entryTime.slice(11, 13); (hours[h] ||= []).push(t); }
   const hourRows = Object.keys(hours).map(Number).sort((a, b) => a - b).map((h) => { const s2 = C.summarize(hours[h], state.tags); return { h, n: s2.count, wr: s2.winRate, tot: s2.total }; });
@@ -1640,18 +1730,18 @@ function pbDetail(key, params) {
     ${editing ? ruleForm : ruleRead}
     <div class="sec-h"><h4 class="label">Chart library · ${ex.length}</h4>${ex.length ? '<span class="small muted">Tap a chart to replay or simulate it</span>' : ''}</div>
     <div class="ex-grid">
-      <a class="ex-tile add" href="#libadd?pattern=${encodeURIComponent(key)}"><span class="plus">+</span><b>Add a chart</b><span>Any ticker, any date. No trade needed.</span></a>
-      ${ex.slice(0, 40).map(exCard).join('')}
+      <a class="ex-tile add" href="#libadd?pattern=${encodeURIComponent(key)}"><span class="plus">+</span><b>Add a potential trade</b><span>Any ticker, any date. Never counts in your P&amp;L.</span></a>
     </div>
+    <p class="small" style="margin:8px 4px 10px"><a href="#libimport?pattern=${encodeURIComponent(key)}">Import a list of potential trades</a></p>
+    ${nPot && nPot < ex.length ? `<div class="seg seg-wide" id="exseg">${[['', 'All', ex.length], ['traded', 'Past', ex.length - nPot], ['pot', 'Potential', nPot]].map(([v, l, n], i) => `<button type="button" data-v="${v}" class="${i ? '' : 'on'}">${l} · ${n}</button>`).join('')}</div>` : ''}
+    <div class="ex-grid" id="exgrid"></div>
     ${ex.length ? '' : '<p class="small muted" style="margin:8px 4px 0">Build the pattern before you trade it: collect the days where it played out, then practise on them in the simulator.</p>'}
-    ${sugg.length ? `<div class="sugg"><div class="small muted" style="margin-bottom:8px">From your trades: your best ${esc(patternLabel(key).split(' › ').pop())} days, not in the library yet</div>
-      ${sugg.map((t) => `<div class="sugg-row"><div><b>${esc(t.symbol)}</b> <span class="muted small">${fmtDate(t.date)}</span></div><span class="${cls(t.pnl)} small">${money(t.pnl)}</span><button class="chip" data-add="${esc(t.id)}">+ Add</button></div>`).join('')}</div>` : ''}
     <h4 class="label sec">Practice</h4>
     ${sims.length ? `<div class="card statgrid">
       <div class="r">${cellP('Sessions', sims.length, `${simWins} won · ${sims.length - simWins} lost`)}${cellP('Practice P&amp;L', money(simTot), 'before fees', cls(simTot))}</div>
       <div class="r">${cellP('Win rate', pct(simWins / sims.length))}${cellP('Avg R', simRs.length ? num(simRs.reduce((a, x) => a + x.r, 0) / simRs.length, 2) + ' R' : '–')}</div>
     </div>
-    <div class="list" style="margin-top:10px">${sims.slice(0, 5).map((x) => `<a class="item" href="${x.libId ? '#lib/' + encodeURIComponent(x.libId) : '#sim'}"><div><span class="sym">${esc(x.symbol)}</span> <span class="meta">${fmtDate(x.date)}</span><div class="meta">${x.fills.length} order${x.fills.length === 1 ? '' : 's'}${x.r != null ? ' · ' + num(x.r, 2) + 'R' : ''} · ${new Date(x.created).toLocaleDateString()}</div></div><div class="amt ${cls(x.pnl)}">${money(x.pnl)}</div></a>`).join('')}</div>`
+    <div class="list" style="margin-top:10px">${sims.slice(0, 5).map((x) => `<a class="item" href="${x.libId ? '#lib/' + encodeURIComponent(x.libId) : `#sim?symbol=${encodeURIComponent(x.symbol)}&date=${x.date}`}"><div><span class="sym">${esc(x.symbol)}</span> <span class="meta">${fmtDate(x.date)}</span><div class="meta">${x.fills.length} order${x.fills.length === 1 ? '' : 's'}${x.r != null ? ' · ' + num(x.r, 2) + 'R' : ''} · ${new Date(x.created).toLocaleDateString()}</div></div><div class="amt ${cls(x.pnl)}">${money(x.pnl)}</div></a>`).join('')}</div>`
     : `<div class="card small muted">${ex.length ? 'No practice yet. Tap “Practise on a mystery chart”: the ticker and date stay hidden until the end.' : 'Add charts to the library first, then practise on them here.'}</div>`}`}
     <div class="sec-h"><h4 class="label">In your real trading</h4>${st.count ? `<a class="small" href="${journalLink}">Open in Journal ›</a>` : ''}</div>
     ${st.count ? `<div class="card statgrid real-box">
@@ -1661,10 +1751,15 @@ function pbDetail(key, params) {
       ${topMist.length ? `<div class="mist"><div class="k">Mistakes that come back</div>${topMist.map(([m, n]) => `<span class="chip on bad">${esc(m)} · ${n}</span>`).join('')}</div>` : ''}
     </div>` : '<div class="card small muted">No real trade with this pattern in this period. That is fine: the playbook is for charts and practice. Your trade stats appear here once you trade it.</div>'}
     ${g ? `<div class="pb-manage"><button class="link-btn" id="pren">Rename</button><span class="dot"></span><button class="link-btn neg" id="pdel">Delete pattern</button></div><div class="small neg" id="pmsg" style="text-align:center"></div>` : ''}`);
-  document.querySelectorAll('.sugg [data-add]').forEach((b) => b.onclick = async () => {
-    const t = trades.find((x) => x.id === b.dataset.add); if (!t) return;
-    state.library.push({ id: 'l' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), symbol: t.symbol, date: t.date, exchange: t.exchange || '', pattern: state.tags[t.id]?.pattern || key, notes: '', created: new Date().toISOString() });
-    await save(); toast(`${t.symbol} added to the library`); keepScroll = true; route();
+  const drawExamples = (kind) => {
+    const box = document.getElementById('exgrid'); if (!box) return;
+    const l = ex.filter((e) => !kind || e.traded === (kind === 'traded'));
+    box.innerHTML = l.slice(0, 40).map(exCard).join('') + (l.length > 40 ? `<a class="small" style="grid-column:1/-1;padding:6px 4px" href="#library?pattern=${encodeURIComponent(key)}${kind ? '&traded=' + (kind === 'traded' ? 'yes' : 'no') : ''}">See all ${l.length} ›</a>` : '');
+  };
+  drawExamples('');
+  document.querySelectorAll('#exseg button').forEach((b) => b.onclick = () => {
+    document.querySelectorAll('#exseg button').forEach((x) => x.classList.toggle('on', x === b));
+    drawExamples(b.dataset.v);
   });
   const persist = async () => {
     if (!document.getElementById('r-crit')) return;
@@ -1785,7 +1880,8 @@ document.getElementById('add-btn').onclick = () => {
   const s = sheetOpen(`<h3 class="sheet-h">Add</h3>
     <a class="item" href="#import"><div><b>Import trades</b><div class="meta">TradingView order history (CSV)</div></div><span class="chev">›</span></a>
     <a class="item" href="#add"><div><b>Add a trade by hand</b><div class="meta">Ticker, prices and size</div></div><span class="chev">›</span></a>
-    <a class="item" href="#libadd"><div><b>Add a chart to the library</b><div class="meta">Ticker, date and pattern</div></div><span class="chev">›</span></a>`);
+    <a class="item" href="#libadd"><div><b>Add a potential trade</b><div class="meta">Not taken: for your playbook, never in your P&amp;L</div></div><span class="chev">›</span></a>
+    <a class="item" href="#libimport"><div><b>Import potential trades</b><div class="meta">Paste a list or choose a CSV</div></div><span class="chev">›</span></a>`);
   s.el.querySelector('.sheet-card').setAttribute('aria-label', 'Add');
 };
 const PERIODS = [['all', 'All time'], ['ytd', 'This year'], ['90', 'Last 90 days'], ['30', 'Last 30 days'], ['month', 'This month']];
@@ -1827,8 +1923,8 @@ function simView(id, params) {
   if (!e) {
     // random chart from the library (optionally one pattern), shown blind
     let scope = params.get('pattern') || '';
-    if (!scope && focusPattern() && state.library.some((x) => x.pattern === focusPattern())) scope = focusPattern();
-    let pool = state.library.filter((x) => !scope || matchesPattern(x.pattern, scope, !scope.includes(' / ')));
+    if (!scope && focusPattern() && examples((p) => p === focusPattern()).length) scope = focusPattern();
+    const pool = examples((p) => !scope || matchesPattern(p, scope, !scope.includes(' / ')));
     if (!pool.length) { html(`<div class="card empty-state" style="padding:24px"><h3>Add charts first</h3><p>The simulator replays charts from your library.</p><a class="btn primary" href="#libadd">Add a chart</a></div>`); return; }
     e = pool[Math.floor(Math.random() * pool.length)];
     blind = true;
