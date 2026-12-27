@@ -598,7 +598,6 @@ body.reviewing { padding-bottom: calc(170px + var(--safe-b)); }
 .ex-tile.add .plus { grid-row: span 2; font-size: 26px; line-height: 1; font-weight: 300; }
 .ex-tile.add b { color: var(--ink); font-size: 13.5px; }
 .ex-tile.add span:last-child { font-size: 11px; color: var(--ink-3); }
-#pfmt[hidden] { display: none; }
 #exseg button { padding: 7px 6px; }
 #exseg button:not(.on) { background: none; }
 .ex-kind { font-size: 11.5px; color: var(--ink-2); margin-top: 6px; }

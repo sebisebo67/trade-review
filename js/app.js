@@ -191,11 +191,11 @@ function route() {
   const params = new URLSearchParams(query || '');
   const [name, arg] = path.split('/');
   const tab = { journal: 'journal', progress: 'journal', dash: 'journal', calendar: 'journal', trades: 'trades', trade: 'trades', review: 'trades', import: 'trades', add: 'trades',
-    playbook: 'playbook', patterns: 'playbook', pb: 'playbook', library: 'playbook', lib: 'playbook', libadd: 'playbook', libimport: 'playbook', replay: 'train', train: 'train', sim: 'train',
+    playbook: 'playbook', patterns: 'playbook', pb: 'playbook', library: 'playbook', lib: 'playbook', libadd: 'playbook', replay: 'train', train: 'train', sim: 'train',
     community: 'community', settings: '', more: '' }[name] ?? 'journal';
   document.querySelectorAll('.tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
   const views = { journal, progress: journal, community, dash: journal, calendar: journal, patterns: playbook, playbook, pb: pbDetail, replay: replayHub, train: replayHub, sim: simView,
-    trades: tradeList, trade: tradeDetail, review: reviewStart, more, settings: more, import: importView, add: addTrade, library, lib: libDetail, libadd: libAdd, libimport: libImport };
+    trades: tradeList, trade: tradeDetail, review: reviewStart, more, settings: more, import: importView, add: addTrade, library, lib: libDetail, libadd: libAdd };
   const fn = views[name] || journal;
   document.getElementById('fpill').hidden = !(['journal', 'dash', 'calendar', 'trades', 'playbook', 'patterns', 'pb'].includes(name) || !views[name]);
   paintFilterPill();
@@ -952,7 +952,6 @@ function importView() {
     <div class="card">
       <details open><summary><b>TradingView (paper or live account)</b></summary><p class="small">On a computer, open the trading panel under the chart (Paper Trading or your connected broker), go to <b>Order History</b>, open the column settings and turn on all columns, then use the download icon (top-right of the table) and pick Order history.</p></details>
       <p class="small muted">Re-importing the same file is safe: fills already in the app are skipped.</p>
-      <p class="small muted">Setups you did not take? <a href="#libimport">Import potential trades</a> into your playbook instead.</p>
     </div>
     <h4 class="label sec"><span class="step-n">2</span>Choose the file</h4>
     <div class="card form">
@@ -1219,7 +1218,7 @@ function library(_, params) {
       <select id="lp" class="pill-sel" style="flex:1;min-width:0">${opts}</select>
       <select id="lt" class="pill-sel"><option value="">Past and potential</option><option value="yes" ${tradedF === 'yes' ? 'selected' : ''}>Past trades</option><option value="no" ${tradedF === 'no' ? 'selected' : ''}>Potential trades</option></select>
     </div>
-    <div class="row between" style="margin-bottom:8px"><span class="small muted">${all.length ? `${list.length} chart${list.length === 1 ? '' : 's'}` : ''}</span><a class="small" href="#libimport">Import potential trades</a></div>
+    <div class="row between" style="margin-bottom:8px"><span class="small muted">${all.length ? `${list.length} chart${list.length === 1 ? '' : 's'}` : ''}</span><a class="small" href="#libadd">+ Add a potential trade</a></div>
     <div class="list">${list.map((e) => {
       return `<a class="item trow" href="${exampleLink(e)}">
         <div><div class="trow-h"><span class="sym">${esc(e.symbol)}</span><span class="side-tag${e.traded ? '' : ' pot'}">${e.traded ? 'traded' : 'potential'}</span></div>
@@ -1245,7 +1244,7 @@ function symbolSuggestions() {
 function libAdd(_, params) {
   setTitle(params.get('symbol') ? 'Add to library' : 'Potential trade');
   const today = isoDate(new Date());
-  html(`<p class="small muted" style="margin:0 4px 12px">For your playbook and practice only: nothing here counts in your P&amp;L or statistics. Have several? <a href="#libimport${params.get('pattern') ? '?pattern=' + encodeURIComponent(params.get('pattern')) : ''}">Import a list</a>.</p>
+  html(`<p class="small muted" style="margin:0 4px 12px">For your playbook and practice only: nothing here counts in your P&amp;L or statistics.</p>
   <h4 class="label sec" style="margin-top:4px">Chart</h4><div class="card form">
     <label>Ticker<div class="ac"><input id="ls" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Type a ticker or company name" value="${esc(params.get('symbol') || '')}"><div class="ac-list" id="aclist" hidden></div></div></label>
     <div class="small muted" id="lsinfo"></div>
@@ -1257,7 +1256,8 @@ function libAdd(_, params) {
     <label>Pattern<select id="lpat">${patternOptions(params.get('pattern') || focusPattern())}</select></label>
     ${noPatternsHint()}
     <label>Notes<textarea id="ln" placeholder="What makes this a textbook example? Key levels, volume, catalyst…"></textarea></label>
-    <button id="lsave" class="primary">Save to library</button>
+    <button id="lsave" class="primary">Save</button>
+    <button id="lnext" class="secondary">Save and add another</button>
     <div class="neg small" id="lerr"></div>
   </div>`);
   const si = document.getElementById('ls');
@@ -1281,7 +1281,7 @@ function libAdd(_, params) {
   di.addEventListener('change', preview);
   si.addEventListener('change', () => setTimeout(preview, 150));
   preview();
-  document.getElementById('lsave').onclick = async () => {
+  const store = async (another) => {
     const symbol = si.value.trim().toUpperCase().replace(/^.*:/, '');
     const date = di.value;
     const err = document.getElementById('lerr');
@@ -1299,80 +1299,18 @@ function libAdd(_, params) {
     state.library.push(e);
     G.logActivity(state.settings, 'lib'); if (e.pattern) G.logActivity(state.settings, 'lib:' + e.pattern);
     await save();
-    location.hash = '#lib/' + encodeURIComponent(e.id);
+    if (!another) { location.hash = '#lib/' + encodeURIComponent(e.id); return; }
+    // Next one: same date and pattern, ready to type the ticker.
+    toast(`${symbol} added`);
+    err.textContent = ''; si.value = ''; info.textContent = ''; exchange = ''; shown = '';
+    document.getElementById('ln').value = '';
+    document.getElementById('prevcard').hidden = true;
+    document.getElementById('replay-slot').innerHTML = '';
+    window.scrollTo(0, 0);
+    si.focus();
   };
-}
-
-// Import a list of potential trades (pasted, or a CSV) into the library. Never creates a trade.
-function libImport(_, params) {
-  setTitle('Potential trades');
-  const today = isoDate(new Date());
-  html(`<p class="small muted" style="margin:0 4px 12px">Setups you did not take. They feed your playbook, the replay and the simulator, and never count in your P&amp;L or statistics.</p>
-  <h4 class="label sec" style="margin-top:4px">Your list</h4><div class="card form">
-    <label>One per line: ticker, date, pattern, notes<span class="hint">Pattern and notes are optional. A CSV with column names or a TradingView watchlist works too.</span>
-      <textarea id="pt" rows="7" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="ABCD, 2026-11-03, Gap up short, rejected at VWAP&#10;WXYZ, 2026-11-05"></textarea></label>
-    <label class="btn secondary" style="cursor:pointer">Choose a CSV or text file<input type="file" id="pf" accept=".csv,.txt,text/csv,text/plain" hidden></label>
-    <label id="pfmt" hidden>Dates are written<select id="pdf"><option value="dmy">Day / month / year</option><option value="mdy">Month / day / year</option></select></label>
-  </div>
-  <h4 class="label sec">When a line does not say</h4><div class="card form">
-    <div class="two"><label>Date<input id="pd" type="date" max="${today}"></label>
-    <label>Pattern<select id="pp">${patternOptions(params.get('pattern') || '')}</select></label></div>
-  </div>
-  <div id="pprev"></div>
-  <button id="pgo" class="primary" style="width:100%;margin-top:12px" disabled>Import</button>`);
-  const $ = (id) => document.getElementById(id);
-  let ready = [];
-  const refresh = () => {
-    const text = $('pt').value;
-    const opts = { date: $('pd').value, pattern: $('pp').value, today };
-    const auto = C.parsePotential(text, opts);
-    $('pfmt').hidden = !auto.ambiguous;
-    const r = auto.ambiguous ? C.parsePotential(text, { ...opts, dayFirst: $('pdf').value === 'dmy' }) : auto;
-    // Use the existing pattern name whatever the capitals; other names become new patterns.
-    const names = new Map(state.settings.patterns.map((g) => [g.group.toLowerCase(), g.group]));
-    const fresh = [];
-    const have = new Set(state.library.map((e) => [e.symbol, e.date, e.pattern].join('|')));
-    ready = []; let dup = 0;
-    for (const e of r.entries) {
-      const k = e.pattern.toLowerCase();
-      if (k && !names.has(k)) { names.set(k, e.pattern); fresh.push(e.pattern); }
-      e.pattern = k ? names.get(k) : '';
-      const id = [e.symbol, e.date, e.pattern].join('|');
-      if (have.has(id)) { dup++; continue; }
-      have.add(id); ready.push(e);
-    }
-    ready.fresh = fresh.filter((p) => ready.some((e) => e.pattern === p));
-    const traded = ready.filter((e) => tradesOn(e.symbol, e.date).length).length;
-    $('pprev').innerHTML = r.orders ? '<div class="note">This is an order history, so these are trades you took. <a href="#import">Import it as real trades</a>.</div>'
-      : !text.trim() ? '' : `<h4 class="label sec">Preview</h4><div class="card">
-      <b>${ready.length} to import</b>${dup ? `<div class="small muted">${dup} already in your library, skipped</div>` : ''}
-      ${traded ? `<div class="small muted">${traded} on a day you traded that ticker: shown as traded</div>` : ''}
-      ${ready.fresh.length ? `<div class="small muted">New patterns to create: ${ready.fresh.map(esc).join(', ')}</div>` : ''}
-      ${r.skipped.length ? `<div class="small neg">${r.skipped.length} line${r.skipped.length === 1 ? '' : 's'} left out: ${r.skipped.slice(0, 4).map((x) => `${esc(x.text)} (${esc(x.reason)})`).join(', ')}${r.skipped.length > 4 ? '…' : ''}</div>` : ''}
-      ${ready.length ? `<div class="table-wrap" style="margin-top:8px"><table><tr><th>Ticker</th><th>Date</th><th>Pattern</th></tr>${ready.slice(0, 8).map((e) => `<tr><td>${esc(e.symbol)}</td><td>${fmtDate(e.date)}</td><td>${esc(patternLabel(e.pattern)) || '–'}</td></tr>`).join('')}</table></div>${ready.length > 8 ? `<div class="small muted">and ${ready.length - 8} more</div>` : ''}` : ''}</div>`;
-    $('pgo').disabled = !ready.length;
-    $('pgo').textContent = ready.length ? `Import ${ready.length} potential trade${ready.length === 1 ? '' : 's'}` : 'Import';
-  };
-  $('pt').addEventListener('input', refresh);
-  ['pd', 'pp', 'pdf'].forEach((id) => $(id).addEventListener('change', refresh));
-  $('pf').onchange = async (ev) => {
-    const f = ev.target.files[0]; if (!f) return;
-    const text = await f.text();
-    if (text.startsWith('PK')) { $('pprev').innerHTML = '<div class="note">This is an Excel file. Export it as CSV first, or paste the cells above.</div>'; return; }
-    $('pt').value = text; ev.target.value = ''; refresh();
-  };
-  $('pgo').onclick = async () => {
-    refresh();
-    if (!ready.length) return;
-    const n = ready.length, created = new Date().toISOString();
-    for (const p of ready.fresh) state.settings.patterns.push({ group: p, items: [] });
-    for (const e of ready) state.library.push({ id: libId(), ...e, created });
-    const pats = [...new Set(ready.map((e) => e.pattern))];
-    ready = []; $('pgo').disabled = true;
-    await save();
-    location.hash = pats.length === 1 && pats[0] ? '#pb/' + encodeURIComponent(pats[0]) : '#library?traded=no';
-    toast(`${n} potential trade${n === 1 ? '' : 's'} added`);
-  };
+  document.getElementById('lsave').onclick = () => store(false);
+  document.getElementById('lnext').onclick = () => store(true);
 }
 
 // Ticker search: your own tickers first, then Alpaca's list of US stocks (ticker + company name).
@@ -1732,9 +1670,8 @@ function pbDetail(key, params) {
     <div class="ex-grid">
       <a class="ex-tile add" href="#libadd?pattern=${encodeURIComponent(key)}"><span class="plus">+</span><b>Add a potential trade</b><span>Any ticker, any date. Never counts in your P&amp;L.</span></a>
     </div>
-    <p class="small" style="margin:8px 4px 10px"><a href="#libimport?pattern=${encodeURIComponent(key)}">Import a list of potential trades</a></p>
-    ${nPot && nPot < ex.length ? `<div class="seg seg-wide" id="exseg">${[['', 'All', ex.length], ['traded', 'Past', ex.length - nPot], ['pot', 'Potential', nPot]].map(([v, l, n], i) => `<button type="button" data-v="${v}" class="${i ? '' : 'on'}">${l} · ${n}</button>`).join('')}</div>` : ''}
-    <div class="ex-grid" id="exgrid"></div>
+    ${nPot && nPot < ex.length ? `<div class="seg seg-wide" id="exseg" style="margin-top:12px">${[['', 'All', ex.length], ['traded', 'Past', ex.length - nPot], ['pot', 'Potential', nPot]].map(([v, l, n], i) => `<button type="button" data-v="${v}" class="${i ? '' : 'on'}">${l} · ${n}</button>`).join('')}</div>` : ''}
+    <div class="ex-grid" id="exgrid" style="margin-top:10px"></div>
     ${ex.length ? '' : '<p class="small muted" style="margin:8px 4px 0">Build the pattern before you trade it: collect the days where it played out, then practise on them in the simulator.</p>'}
     <h4 class="label sec">Practice</h4>
     ${sims.length ? `<div class="card statgrid">
@@ -1881,7 +1818,7 @@ document.getElementById('add-btn').onclick = () => {
     <a class="item" href="#import"><div><b>Import trades</b><div class="meta">TradingView order history (CSV)</div></div><span class="chev">›</span></a>
     <a class="item" href="#add"><div><b>Add a trade by hand</b><div class="meta">Ticker, prices and size</div></div><span class="chev">›</span></a>
     <a class="item" href="#libadd"><div><b>Add a potential trade</b><div class="meta">Not taken: for your playbook, never in your P&amp;L</div></div><span class="chev">›</span></a>
-    <a class="item" href="#libimport"><div><b>Import potential trades</b><div class="meta">Paste a list or choose a CSV</div></div><span class="chev">›</span></a>`);
+`);
   s.el.querySelector('.sheet-card').setAttribute('aria-label', 'Add');
 };
 const PERIODS = [['all', 'All time'], ['ytd', 'This year'], ['90', 'Last 90 days'], ['30', 'Last 30 days'], ['month', 'This month']];
