@@ -112,6 +112,8 @@ async function onRemote(remote) {
   }
   // Re-render unless the person is typing in a form.
   const a = document.activeElement;
+  // The flip-through also stays as it is: your own changes come back through here and would reset the chart.
+  if (location.hash.startsWith('#flip/') && document.querySelector('.flip')) return;
   if (!a || !['INPUT', 'TEXTAREA', 'SELECT'].includes(a.tagName)) route();
 }
 function onSyncStatus(st, detail) {
@@ -1793,14 +1795,14 @@ function flipView(key, params) {
     if (!e.traded) return e.mark ? [{ time: `${e.date}T${e.mark}`, tz: 'ET', text: `Setup ${e.mark}`, side: 'sell' }] : [];
     const tz = state.settings.tz || 'ET';
     return tradesOn(e.symbol, e.date).flatMap((t) => [
-      { time: t.entryTime, tz, text: 'Entry', side: t.side === 'short' ? 'sell' : 'buy' },
+      { time: t.entryTime, tz, text: 'Entry', price: t.entryPrice, side: t.side === 'short' ? 'sell' : 'buy' },
       ...(t.exitTime && t.exitTime.slice(0, 10) === e.date ? [{ time: t.exitTime, tz, text: 'Exit', side: t.side === 'short' ? 'buy' : 'sell', exit: true }] : []),
     ]);
   };
   html('<div id="flip-host"></div>');
   mountFlip(document.getElementById('flip-host'), list, (e) => ({
     head: `<b class="flip-sym">${esc(e.symbol)}</b><span class="small muted">${fmtDate(e.date)}</span><span class="ex-kind">${e.traded ? `Traded · <b class="${cls(e.pnl)}">${money(e.pnl)}</b>` : '<span class="pot">Potential</span>'}</span>`,
-    note: esc(e.notes || ''), link: exampleLink(e), canMark: !e.traded, marks: marks(e),
+    note: esc(e.notes || ''), link: exampleLink(e), canMark: !e.traded, marks: marks(e), qty: tradesOn(e.symbol, e.date)[0]?.qty,
   }), {
     index: Math.max(0, list.findIndex((e) => at(e) === params.get('at'))),
     closeHref: '#pb/' + encodeURIComponent(key), title: esc(patternLabel(key)), settings: state.settings, saveSettings: save,

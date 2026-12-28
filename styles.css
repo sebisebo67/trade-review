@@ -651,7 +651,7 @@ html:has(.flip) { overflow: hidden; }
 .flip-seg { margin: 0 12px; }
 .flip-seg button { padding: 7px 6px; }
 .flip-seg button:not(.on) { background: none; }
-.flip-stage { flex: 1; min-height: 0; overflow: hidden; }
+.flip-stage { position: relative; flex: 1; min-height: 0; overflow: hidden; }
 .flip-track { position: relative; height: 100%; }
 .flip-track.slide { transition: transform .22s ease-out; }
 .flip-slide { position: absolute; top: 0; width: 100%; height: 100%; display: flex; flex-direction: column; }
@@ -664,10 +664,23 @@ html:has(.flip) { overflow: hidden; }
 .flip-msg { position: absolute; inset: 0; display: grid; place-items: center; padding: 16px; }
 .flip-fit { position: absolute; top: 8px; left: 12px; z-index: 4; }
 .flip-hint { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 32px; color: var(--accent-text); }
-.flip-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 12px; }
+.flip-bar { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 0 12px; }
+.flip-bar .ind-bar { grid-column: 1 / -1; margin: 0; touch-action: pan-x; }
+.flip .ind-panel { position: absolute; top: 0; left: 12px; right: 12px; z-index: 5; max-width: 560px; max-height: 100%; margin: 0 auto; overflow-y: auto; touch-action: pan-y; background: var(--surface-hi); box-shadow: var(--glass-shadow); }
+.flip .rr-panel { margin: 0 12px; }
+.flip .rr-layer { border-radius: 0; }
 .flip-bar .ctl { flex: none; width: 48px; height: 48px; background: var(--surface-3); color: var(--ink); }
 .flip-mid { display: flex; justify-content: center; gap: 6px; }
 .flip [hidden] { display: none; }
+/* Sideways phone, tablet or computer: all the controls on one line. */
+@media (min-width: 640px) {
+  .flip-bar { grid-template-columns: auto minmax(0, 1fr) auto auto; }
+  .flip-bar .ind-bar { grid-column: 2; grid-row: 1; }
+  .flip-bar #flip-prev { grid-column: 1; grid-row: 1; }
+  .flip .rr-panel:not([hidden]) { display: flex; align-items: center; gap: 8px 20px; padding: 6px 12px; }
+  .flip .rr-panel > * { margin-top: 0 !important; }
+  .flip .rr-sum, .flip .rr-pick { flex: 1; }
+}
 @media (max-height: 480px) {
   .flip { gap: 4px; }
   .flip-seg { position: absolute; top: calc(10px + var(--safe-t)); left: 50%; width: 340px; margin: 0; transform: translateX(-50%); }
