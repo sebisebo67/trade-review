@@ -2,6 +2,7 @@ import * as C from './core.js';
 import * as S from './store.js';
 import { lineChart } from './charts.js';
 import { mountReplay, prefetchAll, getKeys, setKeys, fetchBars } from './replay.js';
+import { mountFlip } from './flip.js';
 import * as Sync from './sync.js';
 import { runIntro } from './intro.js';
 import * as G from './game.js';
@@ -191,10 +192,10 @@ function route() {
   const params = new URLSearchParams(query || '');
   const [name, arg] = path.split('/');
   const tab = { journal: 'journal', progress: 'journal', dash: 'journal', calendar: 'journal', trades: 'trades', trade: 'trades', review: 'trades', import: 'trades', add: 'trades',
-    playbook: 'playbook', patterns: 'playbook', pb: 'playbook', library: 'playbook', lib: 'playbook', libadd: 'playbook', replay: 'train', train: 'train', sim: 'train',
+    playbook: 'playbook', patterns: 'playbook', pb: 'playbook', flip: 'playbook', library: 'playbook', lib: 'playbook', libadd: 'playbook', replay: 'train', train: 'train', sim: 'train',
     settings: '', more: '' }[name] ?? 'journal';
   document.querySelectorAll('.tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
-  const views = { journal, progress: journal, dash: journal, calendar: journal, patterns: playbook, playbook, pb: pbDetail, replay: replayHub, train: replayHub, sim: simView,
+  const views = { journal, progress: journal, dash: journal, calendar: journal, patterns: playbook, playbook, pb: pbDetail, flip: flipView, replay: replayHub, train: replayHub, sim: simView,
     trades: tradeList, trade: tradeDetail, review: reviewStart, more, settings: more, import: importView, add: addTrade, library, lib: libDetail, libadd: libAdd };
   const fn = views[name] || journal;
   document.getElementById('fpill').hidden = !(['journal', 'dash', 'calendar', 'trades', 'playbook', 'patterns', 'pb'].includes(name) || !views[name]);
@@ -1684,7 +1685,8 @@ function pbDetail(key, params) {
       <h2 class="pb-name">${impulse ? 'Off-plan / impulse' : esc(patternLabel(key).split(' › ').pop())}</h2>
       <div class="pb-meta">${impulse ? '<span>Trades that match none of your setups. They always count as “plan not respected”.</span>' : `<span>${ex.length} chart${ex.length === 1 ? '' : 's'}</span><span>${sims.length} practice session${sims.length === 1 ? '' : 's'}</span>`}
       ${g ? `<button class="focus-btn${isFocus ? ' on' : ''}" id="pfocus" aria-pressed="${isFocus}">${isFocus ? '★ Focus' : '☆ Make it my focus'}</button>` : ''}</div>
-      ${impulse ? '' : ex.length ? `<a class="btn primary practice-btn" href="#sim?pattern=${encodeURIComponent(key)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></svg>Practise on a mystery chart</a>` : ''}
+      ${impulse ? '' : ex.length ? `<a class="btn primary practice-btn" href="#sim?pattern=${encodeURIComponent(key)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></svg>Practise on a mystery chart</a>
+      <a class="btn secondary flip-btn" href="#flip/${encodeURIComponent(key)}"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="5" width="10" height="14" rx="2"/><path d="M3.5 8v8M20.5 8v8"/></svg>Flip through the charts</a>` : ''}
     </div>
     ${impulse ? '' : `
     <div class="sec-h"><h4 class="label">Rules</h4>${hasRules && !editing ? `<a class="small" href="#pb/${encodeURIComponent(key)}?edit=1">Edit</a>` : ''}</div>
@@ -1770,6 +1772,43 @@ function pbDetail(key, params) {
     if (isGroup) state.settings.patterns.splice(state.settings.patterns.indexOf(g), 1); else g.items.splice(g.items.indexOf(subName), 1);
     await save(); location.hash = isGroup ? '#playbook' : '#pb/' + encodeURIComponent(g.group);
   };
+}
+
+// Flip through a pattern's charts, one full day at a time, to train the eye.
+function flipView(key, params) {
+  const g = state.settings.patterns.find((x) => x.group === key);
+  const all = key ? examples((p) => matchesPattern(p, key, !!g)) : [];
+  if (!all.length) { setTitle('Pattern'); html('<div class="empty-state">No charts for this pattern yet.</div>'); return; }
+  setTitle(patternLabel(key));
+  view.classList.remove('enter'); // its finished animation would trap the full-screen layer under the tab bar
+  const kindOf = (e) => (e.traded ? 'traded' : 'pot');
+  const nPot = all.filter((e) => !e.traded).length, both = nPot && nPot < all.length;
+  const kind = both ? params.get('kind') || '' : '';
+  const list = all.filter((e) => !kind || kindOf(e) === kind);
+  const at = (e) => `${e.symbol}|${e.date}`;
+  const here = (e, k = kind) => '#flip/' + encodeURIComponent(key) + '?' + new URLSearchParams({ ...(k && { kind: k }), at: at(e) });
+  let current = null;
+  // Past trades are marked where you entered and got out; potential trades where you tapped.
+  const marks = (e) => {
+    if (!e.traded) return e.mark ? [{ time: `${e.date}T${e.mark}`, tz: 'ET', text: `Setup ${e.mark}`, side: 'sell' }] : [];
+    const tz = state.settings.tz || 'ET';
+    return tradesOn(e.symbol, e.date).flatMap((t) => [
+      { time: t.entryTime, tz, text: 'Entry', side: t.side === 'short' ? 'sell' : 'buy' },
+      ...(t.exitTime && t.exitTime.slice(0, 10) === e.date ? [{ time: t.exitTime, tz, text: 'Exit', side: t.side === 'short' ? 'buy' : 'sell', exit: true }] : []),
+    ]);
+  };
+  html('<div id="flip-host"></div>');
+  mountFlip(document.getElementById('flip-host'), list, (e) => ({
+    head: `<b class="flip-sym">${esc(e.symbol)}</b><span class="small muted">${fmtDate(e.date)}</span><span class="ex-kind">${e.traded ? `Traded · <b class="${cls(e.pnl)}">${money(e.pnl)}</b>` : '<span class="pot">Potential</span>'}</span>`,
+    note: esc(e.notes || ''), link: exampleLink(e), canMark: !e.traded, marks: marks(e),
+  }), {
+    index: Math.max(0, list.findIndex((e) => at(e) === params.get('at'))),
+    closeHref: '#pb/' + encodeURIComponent(key), title: esc(patternLabel(key)), settings: state.settings, saveSettings: save,
+    filterHtml: both ? `<div class="seg seg-wide flip-seg">${[['', 'All', all.length], ['traded', 'Past', all.length - nPot], ['pot', 'Potential', nPot]].map(([v, l, n]) => `<button type="button" data-kind="${v}" class="${v === kind ? 'on' : ''}">${l} · ${n}</button>`).join('')}</div>` : '',
+    onIndex: (e) => { current = e; history.replaceState(null, '', here(e)); }, // coming back from a chart returns to the same place
+    onFilter: (k) => { history.replaceState(null, '', here(current, k)); route(); },
+    onMark: (e, hm) => { const src = state.library.find((x) => x.id === e.id); e.mark = src.mark = hm; },
+  });
 }
 
 // ---------- Training ----------

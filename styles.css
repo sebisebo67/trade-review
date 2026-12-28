@@ -639,6 +639,44 @@ body.reviewing { padding-bottom: calc(170px + var(--safe-b)); }
 .ins-prog i { display: block; height: 100%; background: var(--accent); }
 .ins-foot { margin: 4px 0 10px; }
 
+/* ---------- Flip through charts ---------- */
+.flip-btn { margin-top: 8px; width: 100%; gap: 8px; }
+.flip-btn svg { width: 18px; height: 18px; }
+html:has(.flip) { overflow: hidden; }
+.flip { position: fixed; inset: 0; z-index: 45; background: var(--page); display: flex; flex-direction: column; gap: 8px; touch-action: none; overscroll-behavior: contain; user-select: none; -webkit-user-select: none;
+  padding: calc(8px + var(--safe-t)) env(safe-area-inset-right, 0px) calc(8px + var(--safe-b)) env(safe-area-inset-left, 0px); }
+.flip-top { display: flex; align-items: center; gap: 6px; padding: 0 16px 0 6px; }
+.flip-title { flex: 1; min-width: 0; font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.flip-n { color: var(--ink-2); font-size: 13px; font-variant-numeric: tabular-nums; }
+.flip-seg { margin: 0 12px; }
+.flip-seg button { padding: 7px 6px; }
+.flip-seg button:not(.on) { background: none; }
+.flip-stage { flex: 1; min-height: 0; overflow: hidden; }
+.flip-track { position: relative; height: 100%; }
+.flip-track.slide { transition: transform .22s ease-out; }
+.flip-slide { position: absolute; top: 0; width: 100%; height: 100%; display: flex; flex-direction: column; }
+.flip-head { display: flex; align-items: baseline; gap: 4px 10px; padding: 4px 16px 6px; }
+.flip-head .ex-kind { margin: 0 0 0 auto; }
+.flip-sym { font-family: 'Space Grotesk', 'Inter', sans-serif; font-size: 22px; font-weight: 600; }
+.flip-note { margin: 0; padding: 0 16px 6px; font-size: 13px; color: var(--ink-2); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; flex: none; }
+.flip-box { position: relative; flex: 1; min-height: 0; }
+.flip-chart { position: absolute; inset: 0; }
+.flip-msg { position: absolute; inset: 0; display: grid; place-items: center; padding: 16px; }
+.flip-fit { position: absolute; top: 8px; left: 12px; z-index: 4; }
+.flip-hint { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 32px; color: var(--accent-text); }
+.flip-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 12px; }
+.flip-bar .ctl { flex: none; width: 48px; height: 48px; background: var(--surface-3); color: var(--ink); }
+.flip-mid { display: flex; justify-content: center; gap: 6px; }
+.flip [hidden] { display: none; }
+@media (max-height: 480px) {
+  .flip { gap: 4px; }
+  .flip-seg { position: absolute; top: calc(10px + var(--safe-t)); left: 50%; width: 340px; margin: 0; transform: translateX(-50%); }
+  .flip-title { max-width: calc(50% - 230px); }
+  .flip-n { margin-left: auto; }
+  .flip-note { -webkit-line-clamp: 1; }
+}
+@media (prefers-reduced-motion: reduce) { .flip-track.slide { transition: none; } }
+
 /* ---------- Full-screen chart ---------- */
 .fs-btn { width: 36px; height: 36px; min-height: 0; padding: 0; flex: none; display: grid; place-items: center; border-radius: 999px; background: var(--surface-2); color: var(--ink-2); box-shadow: none; }
 .fs-btn svg { width: 18px; height: 18px; }

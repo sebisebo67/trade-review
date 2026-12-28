@@ -78,6 +78,7 @@ function errorText(e) {
   return 'Couldn’t load the chart' + (e.status ? ` (error ${e.status})` : '') + '.';
 }
 
+const alpha = (hex, a) => { const h = (hex || '#888888').replace('#', ''); const n = parseInt(h.length === 3 ? h.replace(/./g, '$&$&') : h, 16); return `rgba(${n >> 16 & 255},${n >> 8 & 255},${n & 255},${a})`; };
 const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 
 const IC = {
@@ -395,7 +396,6 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
     stat.textContent = trade.hideInfo ? `${chartTimeLabel(ct)} New York time · bar ${idx + 1}/${data.length}` : `${d.slice(0, 10)} · ${chartTimeLabel(ct)} New York time · bar ${idx + 1}/${data.length}`;
   };
 
-  const alpha = (hex, a) => { const h = (hex || '#888888').replace('#', ''); const n = parseInt(h.length === 3 ? h.replace(/./g, '$&$&') : h, 16); return `rgba(${n >> 16 & 255},${n >> 8 & 255},${n & 255},${a})`; };
   let volUp, volDn;
   const volColor = (b) => (b.close >= b.open ? volUp : volDn);
   const render = (full) => {
@@ -830,4 +830,4 @@ export async function fetchMovers(top = 30) {
   const j = await r.json();
   return { asOf: new Date(j.last_updated || Date.now()).toLocaleDateString('en-CA', { timeZone: 'America/New_York' }), gainers: j.gainers || [], losers: j.losers || [] };
 }
-export { errorText };
+export { errorText, toChartTime, wallToChartTime, chartTimeLabel, css, alpha };
