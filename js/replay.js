@@ -1,7 +1,7 @@
 // In-app chart of the trade day with bar-by-bar replay.
 // Data: Alpaca Market Data API (free account), cached on the device for offline use.
 import * as I from './indicators.js';
-import { RR_ICON, OPT_KEY, indChips, indicatorPanel, fmtP, placeRR, flipRR, ratioRR, rrPickHtml, rrSumHtml, positionLayer } from './tools.js';
+import { RR_ICON, OPT_KEY, indChips, indicatorPanel, fmtP, placeRR, flipRR, ratioRR, rrPickHtml, rrSumHtml, positionLayer, freeMove } from './tools.js';
 import { createChart, CandlestickSeries, HistogramSeries, LineSeries, createSeriesMarkers, LineStyle, CrosshairMode } from '../vendor/lightweight-charts.mjs';
 import * as S from './store.js';
 
@@ -296,7 +296,7 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
 
   // ---- full screen: the chart and its controls fill the window. iPhone has no full-screen API for web pages,
   // so this is a fixed layer; computers without a touch screen also hide the browser itself.
-  let fs = false, pageY = 0;
+  let fs = false, pageY = 0, free = null;
   const setFs = (on) => {
     if (on === fs) return;
     fs = on;
@@ -343,7 +343,7 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
   };
   document.addEventListener('keydown', onPageKey);
 
-  const cleanup = () => { setFs(false); document.removeEventListener('keydown', onPageKey); clearTimeout(timer); timer = null; if (chart) { chart.remove(); chart = null; } };
+  const cleanup = () => { setFs(false); document.removeEventListener('keydown', onPageKey); clearTimeout(timer); timer = null; free?.destroy(); if (chart) { chart.remove(); chart = null; } };
   window.addEventListener('hashchange', cleanup, { once: true });
 
   const barSec = () => +tf * 60;
@@ -509,6 +509,7 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
     buildSteps(tf === '1' ? data.map((b) => ({ ...b })) : mins);
     toBar(startIdx);
     viewW = null;
+    free?.auto();
     if (!chart) {
       const c = colors();
       chart = createChart(box, {
@@ -533,6 +534,8 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
       chart.timeScale().subscribeVisibleLogicalRangeChange(() => requestAnimationFrame(drawRR));
       new ResizeObserver(() => { sizePanes(); requestAnimationFrame(drawRR); }).observe(box);
       chart.timeScale().subscribeVisibleLogicalRangeChange(onUserRange);
+      // On the page itself a finger's up or down swipe scrolls the page, so there it takes a mouse; in full screen anything goes.
+      free ||= freeMove(box, () => ({ chart, candles }), { canDrag: (e) => fs || e.pointerType === 'mouse', onMove: () => drawRR() });
       box.__range = () => chart.timeScale().getVisibleLogicalRange();
       // The price axis: a vertical drag there rescales prices (like TradingView) instead of scrolling the page.
       const onAxis = (x) => x > box.getBoundingClientRect().right - (chart.priceScale('right').width() || 56) - 4;
@@ -615,6 +618,7 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
   // ---- Long / short position tool
   const place = (side) => {
     const px = curPrice() || data[idx]?.close; if (!px) return;
+    free?.auto();
     placeRR(rr, side, px, data.slice(Math.max(0, idx - 12), idx + 1), candles);
     rr.t0 = Math.max(0, idx - 2);
     drawRR();
@@ -647,6 +651,7 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
     stop();
     const dir = trade.side === 'long' ? 1 : -1, entry = trade.entryPrice;
     Object.assign(rr, { on: true, plan: true, side: trade.side, entry });
+    free?.auto();
     showEntry();
     const saved = (v, sign) => (+v > 0 && (+v - entry) * sign > 0 ? +v : null);
     const near = data.slice(Math.max(0, idx - 12), idx + 1);

@@ -133,3 +133,47 @@ export function positionLayer(layer, rr, ctx, { redraw, onDrop }) {
   };
   return { draw, clear };
 }
+
+// ---- Free movement, like TradingView: drag the chart in every direction. The chart library only moves prices once their
+// scale is manual, so an up or down drag switches it to manual here. "Auto" in the corner (or a double click on the
+// price axis) fits the prices again.
+// ctx() gives { chart, candles }; canDrag(e): is this drag for the chart; onMove runs while anything moves.
+export function freeMove(box, ctx, { canDrag = () => true, onMove = () => {} } = {}) {
+  const btn = document.createElement('button');
+  btn.className = 'auto-btn'; btn.type = 'button'; btn.hidden = true;
+  btn.textContent = 'Auto'; btn.title = 'Fit the prices again';
+  box.after(btn);
+  const scale = () => ctx().chart?.priceScale('right');
+  const sync = () => requestAnimationFrame(() => { const s = scale(); if (s) { btn.hidden = s.options().autoScale; onMove(); } });
+  const auto = () => { scale()?.applyOptions({ autoScale: true }); sync(); };
+  btn.onclick = auto;
+  const off = new AbortController(); // the window listeners go away with the chart
+  const down = new Set();
+  let drag = null;
+  box.addEventListener('pointerdown', (e) => {
+    down.add(e.pointerId);
+    drag = null;
+    const { chart } = ctx();
+    if (!chart || down.size > 1 || e.button || !canDrag(e)) return;
+    const r = box.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+    // Only the candles, and only while the scale is automatic: a manual one is moved by the library itself.
+    if (x > chart.timeScale().width() || y > chart.panes()[0].getHeight() || !scale().options().autoScale) return;
+    drag = { y: e.clientY, range: null };
+  }, { capture: true });
+  window.addEventListener('pointermove', (e) => {
+    if (!down.has(e.pointerId)) return;
+    if (!ctx().chart) { drag = null; return; }
+    if (drag) {
+      const dy = e.clientY - drag.y;
+      if (!drag.range && Math.abs(dy) > 14) { // a sideways drag that wavers a little keeps the automatic scale
+        const { candles } = ctx(), a = candles.coordinateToPrice(0), b = candles.coordinateToPrice(100);
+        drag = { y: e.clientY, range: scale().getVisibleRange(), perPx: (a - b) / 100 };
+      } else if (drag.range) scale().setVisibleRange({ from: drag.range.from + dy * drag.perPx, to: drag.range.to + dy * drag.perPx });
+    }
+    requestAnimationFrame(onMove);
+  }, { capture: true, signal: off.signal });
+  const up = (e) => { if (down.delete(e.pointerId)) { drag = null; sync(); } };
+  for (const t of ['pointerup', 'pointercancel']) window.addEventListener(t, up, { capture: true, signal: off.signal });
+  box.addEventListener('dblclick', sync);
+  return { auto, sync, destroy: () => { off.abort(); btn.remove(); }, manual: () => scale()?.options().autoScale === false };
+}
