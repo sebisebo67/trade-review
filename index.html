@@ -51,6 +51,36 @@
   <a href="#playbook" data-tab="playbook"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"><path d="M6 4h9l3 3v13H6z"/><path d="M9 11h6M9 15h6"/></svg>Playbook</a>
 </nav>
 <div id="tip" class="tip" hidden></div>
-<script type="module" src="js/app.js"></script>
+<script>
+// If the app can't start because files of two versions got mixed during an update, download them again and reload.
+(() => {
+  let busy = false;
+  const repair = async () => {
+    if (window.appStarted || busy || !navigator.onLine) return;
+    busy = true;
+    const box = document.getElementById('view');
+    const tries = +(sessionStorage.getItem('repair') || 0);
+    if (tries >= 3) {
+      sessionStorage.removeItem('repair');
+      box.innerHTML = '<div class="card empty-state" style="padding:24px"><h3>The update did not finish</h3><p>Your trades are safe on this device. Wait a few minutes, then try again.</p><button class="primary" onclick="location.reload()">Try again</button></div>';
+      return;
+    }
+    sessionStorage.setItem('repair', tries + 1);
+    box.innerHTML = '<div class="empty-state">Finishing the update…</div>';
+    await new Promise((r) => setTimeout(r, tries * 4000));
+    try {
+      const reg = await navigator.serviceWorker?.getRegistration();
+      await reg?.update().catch(() => {});
+      for (const k of await caches.keys()) await caches.delete(k); // app files only: trades are in IndexedDB
+      const files = performance.getEntriesByType('resource').map((x) => x.name).filter((x) => x.startsWith(location.origin) && /\.(m?js|css)$/.test(x));
+      await Promise.all(files.map((f) => fetch(f, { cache: 'reload' }).catch(() => {})));
+    } catch {}
+    location.reload();
+  };
+  addEventListener('error', repair);
+  window.repairApp = repair;
+})();
+</script>
+<script type="module" src="js/app.js" onerror="repairApp()"></script>
 </body>
 </html>

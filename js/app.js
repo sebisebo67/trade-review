@@ -1242,7 +1242,15 @@ function friendly(e) {
   if (c.includes('network')) return 'No connection. Try again when you’re online.';
   return e.message || String(e);
 }
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+window.appStarted = true; // every file loaded and fits the others: index.html has nothing to repair
+sessionStorage.removeItem('repair');
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+  // A new version was downloaded: show it now if nothing was touched since the app opened, else the next time it opens.
+  let used = false;
+  for (const ev of ['pointerdown', 'keydown']) addEventListener(ev, () => { used = true; }, { once: true, capture: true });
+  if (navigator.serviceWorker.controller) navigator.serviceWorker.addEventListener('controllerchange', () => { if (!used) location.reload(); }, { once: true });
+}
 
 // ---------- Pattern editor (More) ----------
 
