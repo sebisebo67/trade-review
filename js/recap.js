@@ -72,13 +72,12 @@ export function weekRecap(trades, tags, monday, opts = {}) {
 // ---------- Drawing ----------
 
 const THEMES = {
-  dark: { page: '#0B0C0F', glow: '#2A2215', surface: '#15171C', surface2: '#1B1D23', ink: '#F2EFE9', ink2: '#A3A8B1', ink3: '#7C818B', hair: 'rgba(255,255,255,.08)',
-    accent: '#FFB547', accentText: '#FFC56A', pos: '#7CC3F5', neg: '#F59A6E', posFill: '#5AB4F0', negFill: '#F08A5A', track: 'rgba(255,255,255,.06)' },
-  light: { page: '#F4F2ED', glow: '#FFE9C4', surface: '#FFFFFF', surface2: '#FBFAF7', ink: '#16181D', ink2: '#555B66', ink3: '#6E737D', hair: 'rgba(0,0,0,.08)',
-    accent: '#FFB547', accentText: '#A35F00', pos: '#1D6FB0', neg: '#C24E1F', posFill: '#2E86CC', negFill: '#DE6A3A', track: 'rgba(0,0,0,.05)' },
+  dark: { page: '#0F0F0F', surface: '#1A1A1A', ink: '#DBDBDB', ink2: '#B2B2B2', ink3: '#8C8C8C', hair: '#2E2E2E',
+    accent: '#2962FF', accentText: '#6B97FF', pos: '#22AB94', neg: '#F7525F', posFill: '#089981', negFill: '#F23645', track: 'rgba(255,255,255,.08)' },
+  light: { page: '#FFFFFF', surface: '#FFFFFF', ink: '#131722', ink2: '#50535E', ink3: '#6A6D78', hair: '#E0E3EB',
+    accent: '#2962FF', accentText: '#1E53E5', pos: '#067A67', neg: '#CC2F3C', posFill: '#089981', negFill: '#F23645', track: 'rgba(0,0,0,.06)' },
 };
 export const SIZES = { post: [1080, 1350], story: [1080, 1920] };
-const DISPLAY = "'Space Grotesk', 'Inter', system-ui, sans-serif";
 const TEXT = "'Inter', system-ui, sans-serif";
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const WD = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -124,11 +123,7 @@ export function drawRecap(canvas, rc, { hideMoney = false, theme = 'dark', forma
   const P = 84; // side padding
   const IW = W - 2 * P;
 
-  // Background: page colour with the app's warm glow at the top.
   ctx.fillStyle = c.page; ctx.fillRect(0, 0, W, H);
-  const g = ctx.createRadialGradient(W / 2, -H * 0.05, 0, W / 2, -H * 0.05, H * 0.75);
-  g.addColorStop(0, c.glow); g.addColorStop(1, c.page);
-  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
 
   // Content height (fixed blocks); the story format centres it between header and footer.
   // Fixed-height content block; the taller story format centres it.
@@ -136,13 +131,11 @@ export function drawRecap(canvas, rc, { hideMoney = false, theme = 'dark', forma
   let y = 214 + Math.max(0, (H - 1350) / 2);
 
   // Header: logo, name, week.
-  const lg = ctx.createLinearGradient(P, top, P + 64, top + 64);
-  lg.addColorStop(0, '#FFC56A'); lg.addColorStop(1, '#F0A030');
-  ctx.fillStyle = lg; rrect(ctx, P, top, 64, 64, 18); ctx.fill();
+  ctx.fillStyle = c.accent; rrect(ctx, P, top, 64, 64, 16); ctx.fill();
   ctx.save(); ctx.translate(P + 7, top + 7); ctx.scale(50 / 18, 50 / 18);
-  ctx.strokeStyle = '#14110B'; ctx.lineWidth = 2.2; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  ctx.strokeStyle = '#FFFFFF'; ctx.lineWidth = 2.2; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
   ctx.beginPath(); ctx.moveTo(3, 13); ctx.lineTo(7, 8); ctx.lineTo(10, 10); ctx.lineTo(15, 4); ctx.stroke(); ctx.restore();
-  ctx.fillStyle = c.ink; ctx.font = `600 34px ${DISPLAY}`; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+  ctx.fillStyle = c.ink; ctx.font = `600 34px ${TEXT}`; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
   ctx.fillText('Trade Review', P + 88, top + 32);
   ctx.textAlign = 'right'; ctx.fillStyle = c.ink2; ctx.font = `500 28px ${TEXT}`;
   ctx.fillText(`Week ${rc.week.week}`, W - P, top + 32);
@@ -162,8 +155,8 @@ export function drawRecap(canvas, rc, { hideMoney = false, theme = 'dark', forma
   const hl = headline(rc, hideMoney);
   ctx.fillStyle = hl.sign > 0 ? c.pos : hl.sign < 0 ? c.neg : c.ink;
   let fs = 140;
-  ctx.font = `600 ${fs}px ${DISPLAY}`;
-  while (ctx.measureText(hl.value).width > IW && fs > 80) { fs -= 6; ctx.font = `600 ${fs}px ${DISPLAY}`; }
+  ctx.font = `600 ${fs}px ${TEXT}`;
+  while (ctx.measureText(hl.value).width > IW && fs > 80) { fs -= 6; ctx.font = `600 ${fs}px ${TEXT}`; }
   ctx.fillText(hl.value, P - 6, y + 152);
   ctx.fillStyle = c.ink2; ctx.font = `400 28px ${TEXT}`;
   const n = rc.trades;
@@ -215,14 +208,12 @@ export function drawRecap(canvas, rc, { hideMoney = false, theme = 'dark', forma
   const tg = 22, tw = (IW - tg) / 2, th = 176;
   tiles.forEach((t, i) => {
     const x = P + (i % 2) * (tw + tg), ty = y + Math.floor(i / 2) * (th + tg);
-    const sg = ctx.createLinearGradient(0, ty, 0, ty + th);
-    sg.addColorStop(0, c.surface2); sg.addColorStop(1, c.surface);
-    ctx.fillStyle = sg; rrect(ctx, x, ty, tw, th, 30); ctx.fill();
+    ctx.fillStyle = c.surface; rrect(ctx, x, ty, tw, th, 16); ctx.fill();
     ctx.strokeStyle = c.hair; ctx.lineWidth = 2; ctx.stroke();
     ctx.fillStyle = c.ink3; ctx.font = `500 24px ${TEXT}`;
     ctx.fillText(t.k, x + 32, ty + 50);
     ctx.fillStyle = t.tone > 0 ? c.pos : t.tone < 0 ? c.neg : c.ink;
-    ctx.font = `600 ${t.small ? 44 : 58}px ${DISPLAY}`;
+    ctx.font = `600 ${t.small ? 44 : 58}px ${TEXT}`;
     ctx.fillText(fit(ctx, t.v, tw - 64), x + 32, ty + (t.small ? 108 : 114));
     ctx.fillStyle = c.ink2; ctx.font = `400 23px ${TEXT}`;
     ctx.fillText(fit(ctx, t.s, tw - 64), x + 32, ty + 150);

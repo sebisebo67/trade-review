@@ -1,8 +1,8 @@
 // Offline cache for the app shell. Bump VERSION on every release.
-const VERSION = 'tr-v18';
+const VERSION = 'tr-v19';
 const ASSETS = [
   './', './index.html', './styles.css', './manifest.webmanifest',
-  './js/app.js', './js/core.js', './js/store.js', './js/charts.js', './js/replay.js', './js/flip.js', './js/tools.js', './js/indicators.js', './js/sync.js', './js/game.js', './js/intro.js', './js/recap.js', './js/insights.js', './fonts/inter.woff2', './fonts/space-grotesk.woff2', './js/firebase-config.js', './vendor/firebase.mjs',
+  './js/app.js', './js/core.js', './js/store.js', './js/charts.js', './js/replay.js', './js/flip.js', './js/tools.js', './js/indicators.js', './js/sync.js', './js/game.js', './js/intro.js', './js/recap.js', './js/insights.js', './fonts/inter.woff2', './js/firebase-config.js', './vendor/firebase.mjs',
   './vendor/lightweight-charts.mjs',
   './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png',
 ];

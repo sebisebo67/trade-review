@@ -110,9 +110,9 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
     <div class="ctl-bar">
       <div class="ctl-pill">
         <button class="ctl" id="rs" aria-label="Restart replay">${IC.restart}</button>
-        <button class="ctl" id="sb" aria-label="Back one bar">${IC.back}</button>
-        <button class="ctl play" id="pp" aria-label="Play">${IC.play}</button>
-        <button class="ctl" id="sf" aria-label="Forward one bar">${IC.fwd}</button>
+        <button class="ctl" id="sb" aria-label="Back one bar" title="Back one bar (←)">${IC.back}</button>
+        <button class="ctl play" id="pp" aria-label="Play" title="Play or pause (Space)">${IC.play}</button>
+        <button class="ctl" id="sf" aria-label="Forward one bar" title="Forward one bar (→)">${IC.fwd}</button>
         <button class="ctl" id="all" aria-label="Show whole day">${IC.end}</button>
       </div>
       <div class="ctl-opts">
@@ -324,14 +324,26 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
   const onFsKey = (e) => {
     if (e.key === 'Escape') { setFs(false); return; }
     if (e.ctrlKey || e.metaKey || e.altKey || /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return;
+    playKey(e);
+  };
+  const playKey = (e) => {
     const id = { ' ': 'pp', ArrowRight: 'sf', ArrowLeft: opts.sim ? null : 'sb' }[e.key]; // no going back in the simulator
-    if (!id) return;
+    const b = id && slot.querySelector('#' + id);
+    if (!b) return;
     e.preventDefault();
     document.activeElement?.blur();
-    slot.querySelector('#' + id).click();
+    b.click();
   };
+  // Same keys on the page itself. A focused button or link outside the chart keeps its own Space.
+  const onPageKey = (e) => {
+    if (!slot.isConnected) { document.removeEventListener('keydown', onPageKey); return; }
+    if (fs || !chart || e.ctrlKey || e.metaKey || e.altKey || /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName) || document.querySelector('.sheet, #intro:not(.done)')) return;
+    if (e.key === ' ' && e.target !== document.body && !slot.contains(e.target)) return;
+    playKey(e);
+  };
+  document.addEventListener('keydown', onPageKey);
 
-  const cleanup = () => { setFs(false); clearTimeout(timer); timer = null; if (chart) { chart.remove(); chart = null; } };
+  const cleanup = () => { setFs(false); document.removeEventListener('keydown', onPageKey); clearTimeout(timer); timer = null; if (chart) { chart.remove(); chart = null; } };
   window.addEventListener('hashchange', cleanup, { once: true });
 
   const barSec = () => +tf * 60;

@@ -214,18 +214,36 @@ function route() {
     settings: '', more: '' }[name] ?? 'journal';
   document.querySelectorAll('.tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
   const views = { journal, progress: journal, dash: journal, calendar: journal, patterns: playbook, playbook, pb: pbDetail, flip: flipView, replay: replayHub, train: replayHub, sim: simView,
-    trades: tradeList, trade: tradeDetail, review: reviewStart, more, settings: more, import: importView, add: addTrade, library, lib: libDetail, libadd: libAdd };
+    trades: tradesView, trade: tradeView, review: reviewStart, more, settings: more, import: importView, add: addTrade, library, lib: libDetail, libadd: libAdd };
   const fn = views[name] || journal;
-  document.getElementById('fpill').hidden = !(['journal', 'dash', 'calendar', 'trades', 'playbook', 'patterns', 'pb'].includes(name) || !views[name]);
+  const oldList = document.querySelector('.split-list'), listScroll = oldList ? oldList.scrollTop : 0;
+  if (!['trades', 'trade', 'review'].includes(name)) ui.listQuery = '';
+  document.getElementById('fpill').hidden = !([...(wide.matches && !params.get('review') ? ['trade'] : []), 'journal', 'dash', 'calendar', 'trades', 'playbook', 'patterns', 'pb'].includes(name) || !views[name]);
   paintFilterPill();
   assignPatternColors();
   view.innerHTML = '';
   document.body.classList.remove('reviewing');
-  view.classList.toggle('enter', !keepScroll);
+  view.classList.toggle('enter', !keepScroll && !(oldList && tab === 'trades'));
   if (!keepScroll) { void view.offsetWidth; window.scrollTo(0, 0); }
   keepScroll = false;
   fn(arg && decodeURIComponent(arg), params);
+  const list = document.querySelector('.split-list');
+  if (list) {
+    if (oldList && oldList.dataset.q === list.dataset.q) list.scrollTop = listScroll;
+    const cur = list.querySelector('.cur');
+    if (cur) {
+      const c = cur.getBoundingClientRect(), l = list.getBoundingClientRect();
+      if (c.top < l.top + 40 || c.bottom > l.bottom) list.scrollTop += c.top - l.top - l.height / 3;
+    }
+  }
 }
+// Laptop and wide tablet: the Journal shows the list and the selected trade side by side.
+const wide = matchMedia('(min-width: 1100px)');
+wide.addEventListener('change', () => {
+  // Turning a tablet: redraw, unless something is being typed or a chart is in full screen.
+  if (!/^#trades?\b/.test(location.hash) || document.querySelector('.chart-fs') || /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName)) return;
+  route();
+});
 window.addEventListener('hashchange', route);
 for (const id of ['period', 'account']) {
   const el = document.getElementById('f-' + id);
@@ -239,7 +257,7 @@ const themeBtn = document.getElementById('theme-btn');
 const SUN = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5.3 5.3l1.8 1.8M16.9 16.9l1.8 1.8M5.3 18.7l1.8-1.8M16.9 7.1l1.8-1.8"/></svg>';
 const MOON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M19 14.5A7.5 7.5 0 0 1 9.5 5a7.5 7.5 0 1 0 9.5 9.5z"/></svg>';
 const isDark = () => (document.documentElement.dataset.theme || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark')) === 'dark';
-function paintThemeBtn() { if (!themeBtn) { document.querySelector('meta[name=theme-color]').content = isDark() ? '#0B0C0F' : '#F4F2ED'; return; } themeBtn.innerHTML = isDark() ? SUN : MOON; themeBtn.setAttribute('aria-label', isDark() ? 'Switch to light mode' : 'Switch to dark mode'); document.querySelector('meta[name=theme-color]').content = isDark() ? '#0B0C0F' : '#F4F2ED'; }
+function paintThemeBtn() { if (!themeBtn) { document.querySelector('meta[name=theme-color]').content = isDark() ? '#0F0F0F' : '#FFFFFF'; return; } themeBtn.innerHTML = isDark() ? SUN : MOON; themeBtn.setAttribute('aria-label', isDark() ? 'Switch to light mode' : 'Switch to dark mode'); document.querySelector('meta[name=theme-color]').content = isDark() ? '#0F0F0F' : '#FFFFFF'; }
 if (themeBtn) themeBtn.onclick = () => { const t = isDark() ? 'light' : 'dark'; document.documentElement.dataset.theme = t; localStorage.setItem('theme', t); paintThemeBtn(); route(); };
 paintThemeBtn();
 addEventListener('scroll', () => document.getElementById('top').classList.toggle('scrolled', scrollY > 4), { passive: true });
@@ -424,7 +442,7 @@ function openRecap(monday) {
   s.el.querySelector('.sheet-card').setAttribute('aria-label', 'Weekly recap');
   s.el.querySelector('.sheet-card').classList.add('recap-sheet');
   const cv = s.el.querySelector('#rcanvas');
-  const fontsReady = Promise.all([`600 40px 'Space Grotesk'`, `400 20px 'Inter'`, `600 20px 'Inter'`].map((f) => document.fonts.load(f))).catch(() => {});
+  const fontsReady = Promise.all([`400 20px 'Inter'`, `600 20px 'Inter'`].map((f) => document.fonts.load(f))).catch(() => {});
   const paint = async () => {
     await fontsReady;
     const rc = recapOf(weeks[i]);
@@ -633,6 +651,27 @@ const heldMin = (t) => (t.exitTime ? Math.max(0, Math.round((new Date(t.exitTime
 const fmtHeld = (m) => (m == null ? '' : m < 60 ? m + ' min' : m < 1440 ? (m / 60).toFixed(1).replace('.0', '') + ' h' : Math.round(m / 1440) + ' d');
 const fmtDay = (d) => new Date(d + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
 
+function tradesView(_, params) {
+  ui.listQuery = params.toString();
+  if (!wide.matches || !trades.length) return tradeList(_, params);
+  journalSplit(null, params);
+}
+function tradeView(id, params) {
+  if (!wide.matches || params.get('review')) return tradeDetail(id, params);
+  journalSplit(id, new URLSearchParams(ui.listQuery || ''), params);
+}
+// With no trade chosen, the first one of the list opens.
+function journalSplit(id, listParams, params) {
+  html(`<div class="split"><div class="split-list" id="s-list" data-q="${esc(listParams.toString())}"></div><div id="s-main"></div></div>`);
+  into('s-list', () => tradeList(null, listParams));
+  const box = document.getElementById('s-list');
+  const first = box.querySelector('a.trow');
+  const tid = id || (first && decodeURIComponent(first.getAttribute('href').split('/')[1]));
+  box.querySelector(`a.trow[href="#trade/${CSS.escape(encodeURIComponent(tid || ''))}"]`)?.classList.add('cur');
+  into('s-main', () => (tid ? tradeDetail(tid, params) : html('<div class="empty-state">No trades match these filters.</div>')));
+  setTitle('Journal');
+}
+
 function tradeList(_, params) {
   setTitle('Journal');
   if (!trades.length) return emptyState();
@@ -800,6 +839,8 @@ function tradeDetail(id, params) {
     renderPlan();
     [document.getElementById('t-rr').innerHTML, document.getElementById('t-r').innerHTML] = rrCells(mm);
     renderSummary();
+    const row = document.querySelector('.split-list .trow.cur');
+    if (row) { row.insertAdjacentHTML('afterend', tradeRow(trades.find((x) => x.id === t.id) || t)); row.nextElementSibling.classList.add('cur'); row.remove(); }
     slot.refreshPlan?.();
     savedEl.textContent = 'Saved' + (mm.plannedRR != null ? ` · planned R:R 1:${num(mm.plannedRR, 2)}` : '') + (mm.realizedR != null ? ` · realized ${num(mm.realizedR, 2)}R` : '');
   };
@@ -932,7 +973,7 @@ function more() {
       <div class="row" style="flex-wrap:wrap;gap:8px"><button class="danger" id="wipetr">Delete my trades only</button><button class="danger" id="wipe">Delete all data</button></div>
       <p class="small muted" style="margin-top:8px">“Delete my trades only” keeps your playbook, library charts, fees and settings, so you can re-import a fresh CSV.</p>
     </div>
-    <p class="small muted" style="text-align:center">Trade Review · version 17 · works offline<br>Charts by <a href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView Lightweight Charts™</a></p>
+    <p class="small muted" style="text-align:center">Trade Review · version 19 · works offline<br>Charts by <a href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView Lightweight Charts™</a></p>
   `);
   document.getElementById('themeseg').onclick = (e) => {
     const b = e.target.closest('button'); if (!b) return;
