@@ -8,6 +8,7 @@ An offline-first trade journal for iPhone and iPad (installable web app).
 - Equity curve, daily P/L calendar.
 - Desk opens on the current week, day by day; two columns on a tablet. Each pattern keeps one color on every screen.
 - Playbook: each pattern shows your past trades and the potential trades you did not take (added by hand, one by one). Potential trades feed the replay and the simulator and never count in the P/L or the statistics.
+- Flip through the charts of a pattern, one full day at a time, to train your eye: swipe or use the arrows. Past trades are marked at the entry and exit; on a potential trade you tap the bar where the pattern forms. The marks can be hidden. The long / short tool and the indicators work there too; positions drawn there are never saved.
 - Weekly recap: a shareable image of the week (win rate, R, best pattern, discipline), as an Instagram post or story, with an option to hide dollar amounts.
 - Chart of the trade day with bar replay (1/2/5-min bars from Alpaca's free market data API, cached for offline), plus a link to the ticker on TradingView.
 - Full-screen chart with the replay (and simulator) controls. On a keyboard: Space plays or pauses, the arrows step one bar, Esc exits.
