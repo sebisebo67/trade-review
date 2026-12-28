@@ -1,6 +1,7 @@
 // In-app chart of the trade day with bar-by-bar replay.
 // Data: Alpaca Market Data API (free account), cached on the device for offline use.
 import * as I from './indicators.js';
+import { RR_ICON, OPT_KEY, indChips, indicatorPanel, fmtP, placeRR, flipRR, ratioRR, rrPickHtml, rrSumHtml, positionLayer } from './tools.js';
 import { createChart, CandlestickSeries, HistogramSeries, LineSeries, createSeriesMarkers, LineStyle, CrosshairMode } from '../vendor/lightweight-charts.mjs';
 import * as S from './store.js';
 
@@ -78,6 +79,7 @@ function errorText(e) {
   return 'Couldn’t load the chart' + (e.status ? ` (error ${e.status})` : '') + '.';
 }
 
+const alpha = (hex, a) => { const h = (hex || '#888888').replace('#', ''); const n = parseInt(h.length === 3 ? h.replace(/./g, '$&$&') : h, 16); return `rgba(${n >> 16 & 255},${n >> 8 & 255},${n & 255},${a})`; };
 const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 
 const IC = {
@@ -108,9 +110,9 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
     <div class="ctl-bar">
       <div class="ctl-pill">
         <button class="ctl" id="rs" aria-label="Restart replay">${IC.restart}</button>
-        <button class="ctl" id="sb" aria-label="Back one bar">${IC.back}</button>
-        <button class="ctl play" id="pp" aria-label="Play">${IC.play}</button>
-        <button class="ctl" id="sf" aria-label="Forward one bar">${IC.fwd}</button>
+        <button class="ctl" id="sb" aria-label="Back one bar" title="Back one bar (←)">${IC.back}</button>
+        <button class="ctl play" id="pp" aria-label="Play" title="Play or pause (Space)">${IC.play}</button>
+        <button class="ctl" id="sf" aria-label="Forward one bar" title="Forward one bar (→)">${IC.fwd}</button>
         <button class="ctl" id="all" aria-label="Show whole day">${IC.end}</button>
       </div>
       <div class="ctl-opts">
@@ -173,7 +175,6 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
       return out;
     });
   };
-  const OPT_KEY = { 'o-vwap': 'chVwap', 'o-ext': 'chExt', 'o-lvl': 'chLvl' };
   const opt = (id) => settings[OPT_KEY[id]] !== false;
   // Indicators the trader picked (kept in settings, so they follow every chart).
   const inds = () => I.migrate(settings);
@@ -323,14 +324,26 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
   const onFsKey = (e) => {
     if (e.key === 'Escape') { setFs(false); return; }
     if (e.ctrlKey || e.metaKey || e.altKey || /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return;
+    playKey(e);
+  };
+  const playKey = (e) => {
     const id = { ' ': 'pp', ArrowRight: 'sf', ArrowLeft: opts.sim ? null : 'sb' }[e.key]; // no going back in the simulator
-    if (!id) return;
+    const b = id && slot.querySelector('#' + id);
+    if (!b) return;
     e.preventDefault();
     document.activeElement?.blur();
-    slot.querySelector('#' + id).click();
+    b.click();
   };
+  // Same keys on the page itself. A focused button or link outside the chart keeps its own Space.
+  const onPageKey = (e) => {
+    if (!slot.isConnected) { document.removeEventListener('keydown', onPageKey); return; }
+    if (fs || !chart || e.ctrlKey || e.metaKey || e.altKey || /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName) || document.querySelector('.sheet, #intro:not(.done)')) return;
+    if (e.key === ' ' && e.target !== document.body && !slot.contains(e.target)) return;
+    playKey(e);
+  };
+  document.addEventListener('keydown', onPageKey);
 
-  const cleanup = () => { setFs(false); clearTimeout(timer); timer = null; if (chart) { chart.remove(); chart = null; } };
+  const cleanup = () => { setFs(false); document.removeEventListener('keydown', onPageKey); clearTimeout(timer); timer = null; if (chart) { chart.remove(); chart = null; } };
   window.addEventListener('hashchange', cleanup, { once: true });
 
   const barSec = () => +tf * 60;
@@ -395,7 +408,6 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
     stat.textContent = trade.hideInfo ? `${chartTimeLabel(ct)} New York time · bar ${idx + 1}/${data.length}` : `${d.slice(0, 10)} · ${chartTimeLabel(ct)} New York time · bar ${idx + 1}/${data.length}`;
   };
 
-  const alpha = (hex, a) => { const h = (hex || '#888888').replace('#', ''); const n = parseInt(h.length === 3 ? h.replace(/./g, '$&$&') : h, 16); return `rgba(${n >> 16 & 255},${n >> 8 & 255},${n & 255},${a})`; };
   let volUp, volDn;
   const volColor = (b) => (b.close >= b.open ? volUp : volDn);
   const render = (full) => {
@@ -581,76 +593,29 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
     slot.querySelector('#sim-end').onclick = simEnd;
   }
   slot.querySelector('#from').onchange = () => { stop(); load(); };
-  const SW = (c) => `<i style="background:${c}"></i>`;
+  const rebuild = () => { if (chart && data.length) { computeInds(); buildIndSeries(); render(true); } };
+  const indPanel = indicatorPanel(slot.querySelector('#ind-panel'), settings, { onChange: () => { saveSettings(); rebuild(); }, repaint: () => paintInds() });
   const paintInds = () => {
-    const chip = (id, label, on, color = '') => `<button class="ind${on ? ' on' : ''}" data-i="${id}" aria-pressed="${on}">${color ? SW(color) : ''}${label}</button>`;
     slot.querySelector('#inds').innerHTML =
       (opts.onPlan ? `<button class="ind${rr.plan ? ' on rr-on' : ''}" data-i="plan" aria-pressed="${rr.plan}">${RR_ICON}My stop</button>` : '') +
       `<button class="ind${rr.on && !rr.plan ? ' on rr-on' : ''}" data-i="rr" aria-pressed="${rr.on && !rr.plan}">${RR_ICON}Long / Short</button><span class="ind-sep"></span>` +
-      inds().map((ind) => chip('x' + ind.id, I.label(ind), ind.on, ind.color)).join('') +
-      chip('o-lvl', 'Levels', opt('o-lvl'), '#B39DFF') +
-      chip('o-ext', 'Ext. hours', opt('o-ext')) + '<span class="ind-sep"></span>' +
-      `<button class="ind add" data-i="edit" aria-expanded="${!slot.querySelector('#ind-panel').hidden}">${GEAR}Indicators</button>`;
-    paintPanel();
+      indChips(settings, !slot.querySelector('#ind-panel').hidden);
+    indPanel.paint();
   };
-  const GEAR = '<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>';
-  const RR_ICON = '<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="4" y="4" width="16" height="7" rx="1.5"/><rect x="4" y="13" width="16" height="7" rx="1.5"/></svg>';
-  let colorOpen = null;
-  function paintPanel() {
-    const panel = slot.querySelector('#ind-panel');
-    if (panel.hidden) return;
-    const field = (ind, [k, lab, min, max]) => `<label class="ip-f"><span>${lab}</span><input data-id="${ind.id}" data-k="${k}" inputmode="decimal" value="${ind[k]}" data-min="${min}" data-max="${max}"></label>`;
-    panel.innerHTML = `<div class="ip-head"><b>Indicators</b><button class="link-btn" data-act="close">Done</button></div>
-      ${inds().map((ind) => `<div class="ip-row${ind.on ? '' : ' off'}">
-        <button class="ip-sw" data-act="color" data-id="${ind.id}" style="background:${ind.color}" aria-label="Colour of ${I.label(ind)}"></button>
-        <div class="ip-name">${I.TYPES[ind.type].name}</div>
-        <div class="ip-fields">${I.TYPES[ind.type].params.map((pr) => field(ind, pr)).join('')}</div>
-        <button class="ip-tog${ind.on ? ' on' : ''}" data-act="toggle" data-id="${ind.id}" role="switch" aria-checked="${ind.on}" aria-label="Show ${I.label(ind)}"><span></span></button>
-        <button class="ip-x" data-act="remove" data-id="${ind.id}" aria-label="Remove ${I.label(ind)}">×</button>
-      </div>${colorOpen === ind.id ? `<div class="ip-colors">${I.PALETTE.map((c) => `<button data-act="pick" data-id="${ind.id}" data-c="${c}" style="background:${c}" class="${c === ind.color ? 'on' : ''}" aria-label="Colour ${c}"></button>`).join('')}</div>` : ''}`).join('')}
-      <div class="ip-add"><span class="small muted">Add</span>${Object.keys(I.TYPES).map((t) => `<button class="ind" data-act="add" data-t="${t}">+ ${I.TYPES[t].name}</button>`).join('')}</div>`;
-  }
-  const rebuild = () => { if (chart && data.length) { computeInds(); buildIndSeries(); render(true); } };
-  const findInd = (id) => inds().find((x) => x.id === id);
-  slot.querySelector('#ind-panel').addEventListener('click', (e) => {
-    const b = e.target.closest('[data-act]'); if (!b) return;
-    const act = b.dataset.act, ind = findInd(b.dataset.id);
-    if (act === 'close') { slot.querySelector('#ind-panel').hidden = true; paintInds(); return; }
-    if (act === 'color') { colorOpen = colorOpen === ind.id ? null : ind.id; paintPanel(); return; }
-    if (act === 'pick') { ind.color = b.dataset.c; colorOpen = null; }
-    if (act === 'toggle') ind.on = !ind.on;
-    if (act === 'remove') settings.chInds = inds().filter((x) => x !== ind);
-    if (act === 'add') { const used = new Set(inds().map((x) => x.color)); inds().push(I.make(b.dataset.t, I.PALETTE.find((c) => !used.has(c)) || I.PALETTE[inds().length % I.PALETTE.length])); }
-    saveSettings(); rebuild(); paintInds();
-  });
-  slot.querySelector('#ind-panel').addEventListener('change', (e) => {
-    const inp = e.target.closest('input[data-k]'); if (!inp) return;
-    const ind = findInd(inp.dataset.id), v = parseFloat(inp.value.replace(',', '.'));
-    if (!(v >= +inp.dataset.min)) { inp.value = ind[inp.dataset.k]; return; }
-    ind[inp.dataset.k] = inp.dataset.k === 'k' ? Math.min(+inp.dataset.max, v) : Math.min(+inp.dataset.max, Math.round(v));
-    saveSettings(); rebuild(); paintInds();
-  });
   slot.querySelector('#inds').onclick = (e) => {
     const b = e.target.closest('button'); if (!b) return;
     const id = b.dataset.i;
-    if (id === 'edit') { const p = slot.querySelector('#ind-panel'); p.hidden = !p.hidden; colorOpen = null; }
+    if (id === 'edit') indPanel.toggle();
     else if (id === 'plan') { if (rr.plan) closePlan(); else openPlan(); }
     else if (id === 'rr') { if (rr.plan) closePlan(); rr.on = !rr.on; if (!rr.on) rr.side = null; drawRR(); }
-    else if (id.startsWith('x')) { const ind = findInd(id.slice(1)); ind.on = !ind.on; saveSettings(); rebuild(); }
+    else if (id.startsWith('x')) { const ind = indPanel.find(id.slice(1)); ind.on = !ind.on; saveSettings(); rebuild(); }
     else { settings[OPT_KEY[id]] = !opt(id); saveSettings(); if (chart && data.length) render(true); }
     paintInds();
   };
   // ---- Long / short position tool
-  const fmtP = (v) => v.toFixed(v < 1 ? 4 : 2);
   const place = (side) => {
     const px = curPrice() || data[idx]?.close; if (!px) return;
-    const lo = Math.min(...data.slice(Math.max(0, idx - 12), idx + 1).map((b) => b.low)), hi = Math.max(...data.slice(Math.max(0, idx - 12), idx + 1).map((b) => b.high));
-    const ye = candles?.priceToCoordinate(px), p44 = ye != null ? candles.coordinateToPrice(ye + 44) : null;
-    const minPx = p44 != null ? Math.abs(px - p44) : 0; // at least ~44 px on screen, so the handles never overlap
-    const risk = Math.max(px * 0.004, minPx, side === 'long' ? px - lo : hi - px) || px * 0.01;
-    rr.side = side; rr.entry = px;
-    rr.stop = side === 'long' ? px - risk : px + risk;
-    rr.target = side === 'long' ? px + 2 * risk : px - 2 * risk;
+    placeRR(rr, side, px, data.slice(Math.max(0, idx - 12), idx + 1), candles);
     rr.t0 = Math.max(0, idx - 2);
     drawRR();
   };
@@ -702,48 +667,21 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
     slot.openPlan = openPlan;
     slot.refreshPlan = () => { if (chart && data.length) drawMarkers(); };
   }
-  let rrEls = null;
-  const rrBuild = (layer) => {
-    layer.innerHTML = `<div class="rr-zone p"></div><div class="rr-zone n"></div><div class="rr-line e"></div>
-      <div class="rr-tag p"></div><div class="rr-tag n"></div><div class="rr-tag e"></div>
-      <div class="rr-h" data-h="target" aria-label="Drag target"></div><div class="rr-h" data-h="stop" aria-label="Drag stop"></div><div class="rr-h e" data-h="entry" aria-label="Drag entry"></div>`;
-    rrEls = Object.fromEntries(['.rr-zone.p', '.rr-zone.n', '.rr-line.e', '.rr-tag.p', '.rr-tag.n', '.rr-tag.e', '[data-h=target]', '[data-h=stop]', '[data-h=entry]'].map((q, i) => [['zp', 'zn', 'le', 'tp', 'tn', 'te', 'ht', 'hs', 'he'][i], layer.querySelector(q)]));
-    layer.querySelectorAll('.rr-h').forEach((h) => {
-      h.addEventListener('pointerdown', (e) => {
-        e.preventDefault(); e.stopPropagation(); h.setPointerCapture(e.pointerId); h.classList.add('drag');
-        const rect = box.getBoundingClientRect(), which = h.dataset.h;
-        const startE = rr.entry, startS = rr.stop, startT = rr.target, x0 = e.clientX;
-        const startLogical = rr.t0;
-        const move = (ev) => {
-          const price = candles.coordinateToPrice(ev.clientY - rect.top); if (price == null) return;
-          if (which === 'entry') {
-            const d = price - startE; rr.entry = startE + d; rr.stop = startS + d; rr.target = startT + d;
-            const l = chart.timeScale().coordinateToLogical((chart.timeScale().logicalToCoordinate(startLogical) ?? 0) + ev.clientX - x0);
-            if (l != null) rr.t0 = Math.round(l);
-          } else if (which === 'stop') { if (rr.side === 'long' ? price < rr.entry : price > rr.entry) rr.stop = price; }
-          else if (rr.side === 'long' ? price > rr.entry : price < rr.entry) rr.target = price;
-          drawRR();
-        };
-        const up = () => { h.classList.remove('drag'); if (rr.plan) fitPlan(); h.removeEventListener('pointermove', move); h.removeEventListener('pointerup', up); h.removeEventListener('pointercancel', up); };
-        h.addEventListener('pointermove', move); h.addEventListener('pointerup', up); h.addEventListener('pointercancel', up);
-      });
-    });
-  };
+  const rrLayer = positionLayer(slot.querySelector('#rr-layer'), rr, () => ({ chart, candles, box }), { redraw: () => drawRR(), onDrop: () => { if (rr.plan) fitPlan(); } });
   function drawRR() {
     const layer = slot.querySelector('#rr-layer'), panel = slot.querySelector('#rr-panel');
     if (!layer) return;
-    if (!rr.on) { panel.hidden = true; layer.innerHTML = ''; rrEls = null; return; }
+    if (!rr.on) { panel.hidden = true; rrLayer.clear(); return; }
     panel.hidden = false;
     if (!rr.side) {
-      layer.innerHTML = ''; rrEls = null;
-      panel.innerHTML = `<div class="rr-pick"><button class="rr-long" data-r="long">Long position</button><button class="rr-short" data-r="short">Short position</button></div><div class="small muted" style="margin-top:8px">Placed at the current price. Then drag the entry, stop and target handles.</div>`;
+      rrLayer.clear();
+      panel.innerHTML = rrPickHtml('Placed at the current price. Then drag the entry, stop and target handles.');
       return;
     }
     const hasT = rr.target != null;
     if (rr.plan) { rr.stop = +fmtP(rr.stop); if (hasT) rr.target = +fmtP(rr.target); } // show exactly what will be saved
     const risk = Math.abs(rr.entry - rr.stop), reward = hasT ? Math.abs(rr.target - rr.entry) : 0, ratio = risk ? reward / risk : 0;
     const qty = opts.sim ? Math.max(1, parseInt(slot.querySelector('#sim-qty')?.value, 10) || 100) : (trade.qty || 100);
-    const pct = (a) => (a / rr.entry * 100).toFixed(2) + '%';
     if (rr.plan) {
       const res = !trade.open && risk ? trade.pnl / (risk * qty) : null;
       panel.innerHTML = `<div class="rr-sum"><div><div class="k">Risk · ${qty} sh</div><div class="v neg">−$${(risk * qty).toFixed(2)}</div></div>
@@ -751,28 +689,9 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
           <div><div class="k">Planned R:R</div><div class="v">${hasT ? '1 : ' + ratio.toFixed(2) : '–'}</div></div></div>
         <div class="row" style="gap:6px;margin-top:10px;flex-wrap:wrap"><span class="small muted">Target</span>${[1, 2, 3].map((r) => `<button class="ind" data-r="${r}">1:${r}</button>`).join('')}<button class="ind${hasT ? '' : ' on'}" data-r="notarget" aria-pressed="${!hasT}">None</button></div>
         <div class="row" style="gap:8px;margin-top:12px"><button class="primary" style="flex:1" data-r="save">Save on this trade</button><button class="secondary" data-r="cancel">Cancel</button></div>`;
-    } else panel.innerHTML = `<div class="rr-sum"><div><div class="k">${rr.side === 'long' ? 'Long' : 'Short'} · R:R</div><div class="v">1 : ${ratio.toFixed(2)}</div></div>
-        <div><div class="k">Risk · ${qty} sh</div><div class="v neg">−$${(risk * qty).toFixed(2)}</div></div><div><div class="k">Reward</div><div class="v pos">+$${(reward * qty).toFixed(2)}</div></div></div>
-      <div class="row" style="gap:6px;margin-top:10px;flex-wrap:wrap">${[1, 2, 3].map((r) => `<button class="ind" data-r="${r}">1:${r}</button>`).join('')}<button class="ind add" data-r="flip">${rr.side === 'long' ? 'Make short' : 'Make long'}</button>${opts.sim ? '<button class="ind add" data-r="use">Use stop in sim</button>' : ''}<button class="ind add" data-r="clear">Remove</button></div>`;
+    } else panel.innerHTML = rrSumHtml(rr, qty, opts.sim ? '<button class="ind add" data-r="use">Use stop in sim</button>' : '');
     if (!chart) return;
-    if (!rrEls || !layer.contains(rrEls.zp)) rrBuild(layer);
-    const y = (p) => candles.priceToCoordinate(p);
-    const ye = y(rr.entry), ys = y(rr.stop), yt = hasT ? y(rr.target) : ye;
-    const plotW = chart.timeScale().width() || box.clientWidth - 64, w = Math.min(plotW - 8, Math.max(150, plotW * 0.46));
-    const x0 = Math.max(0, Math.min(plotW - w, chart.timeScale().logicalToCoordinate(rr.t0) ?? 0));
-    const show = ye != null && ys != null && yt != null;
-    layer.style.display = show ? '' : 'none';
-    if (!show) return;
-    const put = (el, top, h) => { el.style.left = x0 + 'px'; el.style.width = w + 'px'; el.style.top = top + 'px'; if (h != null) el.style.height = h + 'px'; };
-    put(rrEls.zp, Math.min(ye, yt), Math.abs(ye - yt)); put(rrEls.zn, Math.min(ye, ys), Math.abs(ye - ys)); put(rrEls.le, ye);
-    const tag = (el, yy, text, above) => { el.textContent = text; el.style.left = (x0 + w - 6) + 'px'; el.style.top = yy + 'px'; el.style.transform = `translate(-100%, ${above ? 'calc(-100% - 4px)' : '4px'})`; };
-    if (hasT) tag(rrEls.tp, yt, `Target ${fmtP(rr.target)} · ${pct(reward)} · ${ratio.toFixed(2)}R`, yt < ye);
-    tag(rrEls.tn, ys, `Stop ${fmtP(rr.stop)} · ${pct(risk)}`, ys < ye);
-    rrEls.te.textContent = `Entry ${fmtP(rr.entry)}`; rrEls.te.style.left = (x0 + 6) + 'px'; rrEls.te.style.top = ye + 'px'; rrEls.te.style.transform = `translateY(${(hasT ? yt < ye : ys > ye) ? '4px' : 'calc(-100% - 4px)'})`;
-    const hx = x0 + 26;
-    for (const el of [rrEls.zp, rrEls.tp, rrEls.ht]) el.style.display = hasT ? '' : 'none';
-    rrEls.he.style.display = rr.plan ? 'none' : ''; // the real entry does not move
-    [[rrEls.ht, yt], [rrEls.hs, ys], [rrEls.he, ye]].forEach(([el, yy]) => { el.style.left = (el === rrEls.he ? x0 + w - 26 : hx) + 'px'; el.style.top = yy + 'px'; });
+    rrLayer.draw();
   }
   slot.querySelector('#rr-panel').onclick = (e) => {
     const b = e.target.closest('[data-r]'); if (!b) return;
@@ -782,9 +701,9 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
     else if (r === 'cancel') closePlan();
     else if (r === 'save') { const v = [fmtP(rr.stop), rr.target == null ? '' : fmtP(rr.target)]; closePlan(); opts.onPlan(...v); }
     else if (r === 'notarget') { rr.target = null; fitPlan(); }
-    else if (r === 'flip') { const d1 = rr.entry - rr.stop, d2 = rr.target - rr.entry; rr.side = rr.side === 'long' ? 'short' : 'long'; rr.stop = rr.entry + d1; rr.target = rr.entry - d2; }
+    else if (r === 'flip') flipRR(rr);
     else if (r === 'use') { const st = slot.querySelector('#sim-stop'); if (st) { st.value = fmtP(rr.stop); st.dispatchEvent(new Event('change')); } }
-    else { const risk = Math.abs(rr.entry - rr.stop); rr.target = rr.side === 'long' ? rr.entry + risk * +r : rr.entry - risk * +r; if (rr.plan) fitPlan(); }
+    else { ratioRR(rr, +r); if (rr.plan) fitPlan(); }
     drawRR();
   };
   paintInds();
@@ -830,4 +749,4 @@ export async function fetchMovers(top = 30) {
   const j = await r.json();
   return { asOf: new Date(j.last_updated || Date.now()).toLocaleDateString('en-CA', { timeZone: 'America/New_York' }), gainers: j.gainers || [], losers: j.losers || [] };
 }
-export { errorText };
+export { errorText, toChartTime, wallToChartTime, chartTimeLabel, css, alpha };

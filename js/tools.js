@@ -1,0 +1,135 @@
+// Chart tools shared by the replay chart and the flip-through: long / short position and the indicators panel.
+import * as I from './indicators.js';
+
+export const RR_ICON = '<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="4" y="4" width="16" height="7" rx="1.5"/><rect x="4" y="13" width="16" height="7" rx="1.5"/></svg>';
+export const GEAR = '<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>';
+
+// ---- Chips: indicators, levels, extended hours, and the button that opens the panel
+export const chip = (id, label, on, color = '') => `<button class="ind${on ? ' on' : ''}" data-i="${id}" aria-pressed="${on}">${color ? `<i style="background:${color}"></i>` : ''}${label}</button>`;
+export const OPT_KEY = { 'o-vwap': 'chVwap', 'o-ext': 'chExt', 'o-lvl': 'chLvl' };
+export const indChips = (settings, panelOpen) => I.migrate(settings).map((ind) => chip('x' + ind.id, I.label(ind), ind.on, ind.color)).join('') +
+  chip('o-lvl', 'Levels', settings.chLvl !== false, '#B39DFF') +
+  chip('o-ext', 'Ext. hours', settings.chExt !== false) + '<span class="ind-sep"></span>' +
+  `<button class="ind add" data-i="edit" aria-expanded="${panelOpen}">${GEAR}Indicators</button>`;
+
+// ---- Indicators panel: lengths, colours, add and remove. onChange runs after each saved change, repaint after any click.
+export function indicatorPanel(panel, settings, { onChange, repaint }) {
+  const inds = () => I.migrate(settings);
+  const findInd = (id) => inds().find((x) => x.id === id);
+  let colorOpen = null;
+  const paint = () => {
+    if (panel.hidden) return;
+    const field = (ind, [k, lab, min, max]) => `<label class="ip-f"><span>${lab}</span><input data-id="${ind.id}" data-k="${k}" inputmode="decimal" value="${ind[k]}" data-min="${min}" data-max="${max}"></label>`;
+    panel.innerHTML = `<div class="ip-head"><b>Indicators</b><button class="link-btn" data-act="close">Done</button></div>
+      ${inds().map((ind) => `<div class="ip-row${ind.on ? '' : ' off'}">
+        <button class="ip-sw" data-act="color" data-id="${ind.id}" style="background:${ind.color}" aria-label="Colour of ${I.label(ind)}"></button>
+        <div class="ip-name">${I.TYPES[ind.type].name}</div>
+        <div class="ip-fields">${I.TYPES[ind.type].params.map((pr) => field(ind, pr)).join('')}</div>
+        <button class="ip-tog${ind.on ? ' on' : ''}" data-act="toggle" data-id="${ind.id}" role="switch" aria-checked="${ind.on}" aria-label="Show ${I.label(ind)}"><span></span></button>
+        <button class="ip-x" data-act="remove" data-id="${ind.id}" aria-label="Remove ${I.label(ind)}">×</button>
+      </div>${colorOpen === ind.id ? `<div class="ip-colors">${I.PALETTE.map((c) => `<button data-act="pick" data-id="${ind.id}" data-c="${c}" style="background:${c}" class="${c === ind.color ? 'on' : ''}" aria-label="Colour ${c}"></button>`).join('')}</div>` : ''}`).join('')}
+      <div class="ip-add"><span class="small muted">Add</span>${Object.keys(I.TYPES).map((t) => `<button class="ind" data-act="add" data-t="${t}">+ ${I.TYPES[t].name}</button>`).join('')}</div>`;
+  };
+  panel.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-act]'); if (!b) return;
+    const act = b.dataset.act, ind = findInd(b.dataset.id);
+    if (act === 'close') { panel.hidden = true; repaint(); return; }
+    if (act === 'color') { colorOpen = colorOpen === ind.id ? null : ind.id; paint(); return; }
+    if (act === 'pick') { ind.color = b.dataset.c; colorOpen = null; }
+    if (act === 'toggle') ind.on = !ind.on;
+    if (act === 'remove') settings.chInds = inds().filter((x) => x !== ind);
+    if (act === 'add') { const used = new Set(inds().map((x) => x.color)); inds().push(I.make(b.dataset.t, I.PALETTE.find((c) => !used.has(c)) || I.PALETTE[inds().length % I.PALETTE.length])); }
+    onChange(); repaint();
+  });
+  panel.addEventListener('change', (e) => {
+    const inp = e.target.closest('input[data-k]'); if (!inp) return;
+    const ind = findInd(inp.dataset.id), v = parseFloat(inp.value.replace(',', '.'));
+    if (!(v >= +inp.dataset.min)) { inp.value = ind[inp.dataset.k]; return; }
+    ind[inp.dataset.k] = inp.dataset.k === 'k' ? Math.min(+inp.dataset.max, v) : Math.min(+inp.dataset.max, Math.round(v));
+    onChange(); repaint();
+  });
+  return { paint, toggle() { panel.hidden = !panel.hidden; colorOpen = null; }, find: findInd };
+}
+
+// ---- Long / short position: entry, stop and target you drag with a finger, like TradingView.
+export const fmtP = (v) => v.toFixed(v < 1 ? 4 : 2);
+
+// Stop beyond the last bars, target at 2R, at least ~44 px apart on screen so the handles never overlap.
+export function placeRR(rr, side, px, near, candles) {
+  const lo = Math.min(...near.map((b) => b.low)), hi = Math.max(...near.map((b) => b.high));
+  const ye = candles?.priceToCoordinate(px), p44 = ye != null ? candles.coordinateToPrice(ye + 44) : null;
+  const risk = Math.max(px * 0.004, p44 != null ? Math.abs(px - p44) : 0, side === 'long' ? px - lo : hi - px) || px * 0.01;
+  const d = side === 'long' ? 1 : -1;
+  Object.assign(rr, { side, entry: px, stop: px - d * risk, target: px + 2 * d * risk });
+}
+export function flipRR(rr) {
+  const d1 = rr.entry - rr.stop, d2 = rr.target - rr.entry;
+  rr.side = rr.side === 'long' ? 'short' : 'long'; rr.stop = rr.entry + d1; rr.target = rr.entry - d2;
+}
+export function ratioRR(rr, r) { const risk = Math.abs(rr.entry - rr.stop); rr.target = rr.side === 'long' ? rr.entry + risk * r : rr.entry - risk * r; }
+
+export const rrPickHtml = (hint) => `<div class="rr-pick"><button class="rr-long" data-r="long">Long position</button><button class="rr-short" data-r="short">Short position</button></div><div class="small muted" style="margin-top:8px">${hint}</div>`;
+export function rrSumHtml(rr, qty, extra = '') {
+  const risk = Math.abs(rr.entry - rr.stop), reward = Math.abs(rr.target - rr.entry);
+  return `<div class="rr-sum"><div><div class="k">${rr.side === 'long' ? 'Long' : 'Short'} · R:R</div><div class="v">1 : ${(risk ? reward / risk : 0).toFixed(2)}</div></div>
+        <div><div class="k">Risk · ${qty} sh</div><div class="v neg">−$${(risk * qty).toFixed(2)}</div></div><div><div class="k">Reward</div><div class="v pos">+$${(reward * qty).toFixed(2)}</div></div></div>
+      <div class="row" style="gap:6px;margin-top:10px;flex-wrap:wrap">${[1, 2, 3].map((r) => `<button class="ind" data-r="${r}">1:${r}</button>`).join('')}<button class="ind add" data-r="flip">${rr.side === 'long' ? 'Make short' : 'Make long'}</button>${extra}<button class="ind add" data-r="clear">Remove</button></div>`;
+}
+
+// The zones, labels and handles over the chart. ctx() gives { chart, candles, box }; redraw runs while dragging, onDrop after.
+export function positionLayer(layer, rr, ctx, { redraw, onDrop }) {
+  let els = null;
+  const build = () => {
+    layer.innerHTML = `<div class="rr-zone p"></div><div class="rr-zone n"></div><div class="rr-line e"></div>
+      <div class="rr-tag p"></div><div class="rr-tag n"></div><div class="rr-tag e"></div>
+      <div class="rr-h" data-h="target" aria-label="Drag target"></div><div class="rr-h" data-h="stop" aria-label="Drag stop"></div><div class="rr-h e" data-h="entry" aria-label="Drag entry"></div>`;
+    els = Object.fromEntries(['.rr-zone.p', '.rr-zone.n', '.rr-line.e', '.rr-tag.p', '.rr-tag.n', '.rr-tag.e', '[data-h=target]', '[data-h=stop]', '[data-h=entry]'].map((q, i) => [['zp', 'zn', 'le', 'tp', 'tn', 'te', 'ht', 'hs', 'he'][i], layer.querySelector(q)]));
+    layer.querySelectorAll('.rr-h').forEach((h) => {
+      h.addEventListener('pointerdown', (e) => {
+        const { chart, candles, box } = ctx();
+        e.preventDefault(); e.stopPropagation(); h.setPointerCapture(e.pointerId); h.classList.add('drag');
+        const rect = box.getBoundingClientRect(), which = h.dataset.h;
+        const startE = rr.entry, startS = rr.stop, startT = rr.target, x0 = e.clientX;
+        const startLogical = rr.t0;
+        const move = (ev) => {
+          const price = candles.coordinateToPrice(ev.clientY - rect.top); if (price == null) return;
+          if (which === 'entry') {
+            const d = price - startE; rr.entry = startE + d; rr.stop = startS + d; rr.target = startT + d;
+            const l = chart.timeScale().coordinateToLogical((chart.timeScale().logicalToCoordinate(startLogical) ?? 0) + ev.clientX - x0);
+            if (l != null) rr.t0 = Math.round(l);
+          } else if (which === 'stop') { if (rr.side === 'long' ? price < rr.entry : price > rr.entry) rr.stop = price; }
+          else if (rr.side === 'long' ? price > rr.entry : price < rr.entry) rr.target = price;
+          redraw();
+        };
+        const up = () => { h.classList.remove('drag'); onDrop?.(); h.removeEventListener('pointermove', move); h.removeEventListener('pointerup', up); h.removeEventListener('pointercancel', up); };
+        h.addEventListener('pointermove', move); h.addEventListener('pointerup', up); h.addEventListener('pointercancel', up);
+      });
+    });
+  };
+  const clear = () => { layer.innerHTML = ''; els = null; };
+  const draw = () => {
+    const { chart, candles, box } = ctx();
+    if (!els || !layer.contains(els.zp)) build();
+    const hasT = rr.target != null;
+    const risk = Math.abs(rr.entry - rr.stop), reward = hasT ? Math.abs(rr.target - rr.entry) : 0, ratio = risk ? reward / risk : 0;
+    const pct = (a) => (a / rr.entry * 100).toFixed(2) + '%';
+    const y = (p) => candles.priceToCoordinate(p);
+    const ye = y(rr.entry), ys = y(rr.stop), yt = hasT ? y(rr.target) : ye;
+    const plotW = chart.timeScale().width() || box.clientWidth - 64, w = Math.min(plotW - 8, Math.max(150, plotW * 0.46));
+    const x0 = Math.max(0, Math.min(plotW - w, chart.timeScale().logicalToCoordinate(rr.t0) ?? 0));
+    const show = ye != null && ys != null && yt != null;
+    layer.style.display = show ? '' : 'none';
+    if (!show) return;
+    const put = (el, top, h) => { el.style.left = x0 + 'px'; el.style.width = w + 'px'; el.style.top = top + 'px'; if (h != null) el.style.height = h + 'px'; };
+    put(els.zp, Math.min(ye, yt), Math.abs(ye - yt)); put(els.zn, Math.min(ye, ys), Math.abs(ye - ys)); put(els.le, ye);
+    const tag = (el, yy, text, above) => { el.textContent = text; el.style.left = (x0 + w - 6) + 'px'; el.style.top = yy + 'px'; el.style.transform = `translate(-100%, ${above ? 'calc(-100% - 4px)' : '4px'})`; };
+    if (hasT) tag(els.tp, yt, `Target ${fmtP(rr.target)} · ${pct(reward)} · ${ratio.toFixed(2)}R`, yt < ye);
+    tag(els.tn, ys, `Stop ${fmtP(rr.stop)} · ${pct(risk)}`, ys < ye);
+    els.te.textContent = `Entry ${fmtP(rr.entry)}`; els.te.style.left = (x0 + 6) + 'px'; els.te.style.top = ye + 'px'; els.te.style.transform = `translateY(${(hasT ? yt < ye : ys > ye) ? '4px' : 'calc(-100% - 4px)'})`;
+    const hx = x0 + 26;
+    for (const el of [els.zp, els.tp, els.ht]) el.style.display = hasT ? '' : 'none';
+    els.he.style.display = rr.plan ? 'none' : ''; // the real entry does not move
+    [[els.ht, yt], [els.hs, ys], [els.he, ye]].forEach(([el, yy]) => { el.style.left = (el === els.he ? x0 + w - 26 : hx) + 'px'; el.style.top = yy + 'px'; });
+  };
+  return { draw, clear };
+}

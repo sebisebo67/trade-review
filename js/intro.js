@@ -1,4 +1,4 @@
-// Opening animation: your price line draws itself, fainter lines converge onto it,
+// Opening animation: your price line draws itself, fainter winning and losing lines converge onto it,
 // it folds into the logo, the name rises, then the logo glides into the header.
 // Full version once a day; otherwise a short logo glide. Tap to skip. Then sign-in if needed.
 
@@ -63,7 +63,7 @@ export async function runIntro({ needLogin, signIn, resetPassword, friendly }) {
   let seed = 11; const r = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
   const others = [...Array(12)].map((_, k) => {
     const far = k % 3 === 0, off = (k % 2 ? 1 : -1) * (50 + r() * 190);
-    return { far, d: 0.25 + r() * 0.4, drift: (far ? 6 : 16) * (k % 2 ? 1 : -1), pts: main.map(([px, py], i) => [px, py + off * (0.6 + 0.4 * Math.sin(i * 0.5 + k)) + (r() - 0.5) * 18]) };
+    return { far, col: far ? '#8C8C8C' : k % 2 ? '#F23645' : '#089981', d: 0.25 + r() * 0.4, drift: (far ? 6 : 16) * (k % 2 ? 1 : -1), pts: main.map(([px, py], i) => [px, py + off * (0.6 + 0.4 * Math.sin(i * 0.5 + k)) + (r() - 0.5) * 18]) };
   });
   const stroke = (pts, prog, col, w, alpha, glow) => {
     const upto = prog * (pts.length - 1); if (upto <= 0 || alpha <= 0) return;
@@ -73,7 +73,7 @@ export async function runIntro({ needLogin, signIn, resetPassword, friendly }) {
     for (let i = 1; i <= Math.ceil(upto); i++) { const f = Math.min(1, upto - (i - 1)); x.lineTo(pts[i - 1][0] + (pts[i][0] - pts[i - 1][0]) * f, pts[i - 1][1] + (pts[i][1] - pts[i - 1][1]) * f); }
     x.stroke(); x.restore();
   };
-  const rr = (cx, cy, s) => { x.beginPath(); x.roundRect ? x.roundRect(cx - s / 2, cy - s / 2, s, s, s * 0.28) : x.rect(cx - s / 2, cy - s / 2, s, s); };
+  const rr = (cx, cy, s) => { x.beginPath(); x.roundRect ? x.roundRect(cx - s / 2, cy - s / 2, s, s, s * 0.25) : x.rect(cx - s / 2, cy - s / 2, s, s); };
 
   // Timeline (seconds). The short version starts with the logo already formed.
   const T = full ? { fold: 3.15, outline: 3.45, fill: 3.8, sweep: 4.15, word: 4.05, tag: 4.5, out: 4.95, glide: 5.3 }
@@ -94,10 +94,10 @@ export async function runIntro({ needLogin, signIn, resetPassword, friendly }) {
     x.setTransform(D, 0, 0, D, 0, 0); x.clearRect(0, 0, W, H);
     const [tx, ty, ts] = target();
     const glide = eio((t - T.glide) / 0.75);
-    x.fillStyle = `rgba(8,9,12,${1 - ease((t - T.glide - 0.05) / 0.5)})`; x.fillRect(0, 0, W, H);
+    x.fillStyle = `rgba(15,15,15,${1 - ease((t - T.glide - 0.05) / 0.5)})`; x.fillRect(0, 0, W, H);
     el.style.background = 'transparent';
     const amb = (ease((t - 0.2) / 1.5) * 0.5 + ease((t - T.outline) / 0.6) * 0.5) * (1 - glide);
-    const g = x.createRadialGradient(W / 2, cy0, 10, W / 2, cy0, 320); g.addColorStop(0, `rgba(255,170,60,${0.1 * amb})`); g.addColorStop(1, 'rgba(255,170,60,0)'); x.fillStyle = g; x.fillRect(0, 0, W, H);
+    const g = x.createRadialGradient(W / 2, cy0, 10, W / 2, cy0, 320); g.addColorStop(0, `rgba(41,98,255,${0.12 * amb})`); g.addColorStop(1, 'rgba(41,98,255,0)'); x.fillStyle = g; x.fillRect(0, 0, W, H);
     const merge = full ? eio((t - 1.0) / 1.6) : 1, fold = full ? eio((t - T.fold) / 0.6) : 1;
     const outline = full ? ease((t - T.outline) / 0.45) : 1, fill = full ? ease((t - T.fill) / 0.3) : ease(t / 0.25);
     const cx = W / 2 + (tx - W / 2) * glide, cy = cy0 + (ty - cy0) * glide, S = S0 + (ts - S0) * glide;
@@ -105,13 +105,12 @@ export async function runIntro({ needLogin, signIn, resetPassword, friendly }) {
     if (full) for (const o of others) {
       const p = ease((t - o.d) / 0.8); if (p <= 0) continue;
       const dx = o.drift * (1 - merge) * Math.min(1, t);
-      stroke(lerp(lerp(o.pts.map(([a, b]) => [a + dx, b]), main, merge), lg, fold), p, '#C9C5BD', o.far ? 0.7 : 1.1, (o.far ? 0.12 : 0.24) * (1 - merge * 0.85) * (1 - fold));
+      stroke(lerp(lerp(o.pts.map(([a, b]) => [a + dx, b]), main, merge), lg, fold), p, o.col, o.far ? 0.7 : 1.1, (o.far ? 0.16 : 0.42) * (1 - merge * 0.85) * (1 - fold));
     }
     if (outline > 0) {
-      x.save(); x.strokeStyle = '#FFB547'; x.lineWidth = 1.4; x.globalAlpha = 1 - fill; x.setLineDash([4 * S, 4 * S]); x.lineDashOffset = 4 * S * (1 - outline); rr(cx, cy, S); x.stroke(); x.restore();
+      x.save(); x.strokeStyle = '#2962FF'; x.lineWidth = 1.4; x.globalAlpha = 1 - fill; x.setLineDash([4 * S, 4 * S]); x.lineDashOffset = 4 * S * (1 - outline); rr(cx, cy, S); x.stroke(); x.restore();
       if (fill > 0) {
-        x.save(); const fg = x.createLinearGradient(0, cy - S / 2, 0, cy + S / 2); fg.addColorStop(0, '#FFC56A'); fg.addColorStop(1, '#F0A030');
-        x.fillStyle = fg; x.globalAlpha = fill; x.shadowColor = 'rgba(255,170,60,.45)'; x.shadowBlur = (36 - 22 * glide) * fill; rr(cx, cy, S); x.fill(); x.restore();
+        x.save(); x.fillStyle = '#2962FF'; x.globalAlpha = fill; x.shadowColor = 'rgba(41,98,255,.4)'; x.shadowBlur = 28 * (1 - glide) * fill; rr(cx, cy, S); x.fill(); x.restore();
         const sw = (t - T.sweep) / 0.55;
         if (sw > 0 && sw < 1) {
           x.save(); rr(cx, cy, S); x.clip(); const bx = cx - S + sw * 2 * S;
@@ -121,7 +120,7 @@ export async function runIntro({ needLogin, signIn, resetPassword, friendly }) {
       }
     }
     const mp = full ? ease(t / 0.9) : 1;
-    stroke(full ? lerp(main, lg, fold) : lg, mp, fill > 0.5 ? '#14110B' : '#FFB547', (full ? 2.2 + merge * 0.8 + fold * 1.4 : 4.4) * (1 - glide * 0.55) * (S / S0 + (1 - S / S0) * 0) , 1, fill > 0.5 ? null : 'rgba(255,181,71,.55)');
+    stroke(full ? lerp(main, lg, fold) : lg, mp, fill > 0.5 ? '#FFFFFF' : '#2962FF', (full ? 2.2 + merge * 0.8 + fold * 1.4 : 4.4) * (1 - glide * 0.55) * (S / S0 + (1 - S / S0) * 0) , 1, fill > 0.5 ? null : 'rgba(41,98,255,.6)');
     if (full) {
       [1.15, 1.7, 2.25].forEach((k, i) => once('k' + i, k, t, () => kws[i].classList.add('on')));
       once('ko', 3.25, t, () => el.querySelector('.kw').classList.add('out'));
