@@ -1,7 +1,7 @@
 // Flip through full-day charts one at a time, to train the eye on a pattern. No replay, no simulation.
 import * as I from './indicators.js';
 import { createChart, CandlestickSeries, HistogramSeries, LineSeries, createSeriesMarkers, LineStyle, CrosshairMode } from '../vendor/lightweight-charts.mjs';
-import { RR_ICON, OPT_KEY, indChips, indicatorPanel, placeRR, flipRR, ratioRR, rrPickHtml, rrSumHtml, positionLayer } from './tools.js';
+import { RR_ICON, OPT_KEY, indChips, indicatorPanel, placeRR, flipRR, ratioRR, rrPickHtml, rrSumHtml, positionLayer, freeMove } from './tools.js';
 import { fetchBars, errorText, toChartTime, wallToChartTime, chartTimeLabel, css, alpha } from './replay.js';
 
 const TF = 5; // minutes per bar: a whole day (4:00 to 20:00) stays readable on a phone
@@ -78,10 +78,10 @@ export function mountFlip(host, items, view, opts) {
   };
 
   const fit = (s) => {
-    s.zoomed = false;
+    s.zoomed = s.used = false;
     s.width = s.el.clientWidth;
-    s.chart.applyOptions({ handleScroll: false });
     s.chart.timeScale().setVisibleLogicalRange({ from: -1, to: s.day.length + 0.5 });
+    s.free.auto();
     s.el.querySelector('.flip-fit').hidden = true;
   };
 
@@ -146,8 +146,8 @@ export function mountFlip(host, items, view, opts) {
       timeScale: { timeVisible: true, secondsVisible: false, minBarSpacing: 0.2, tickMarkFormatter: chartTimeLabel },
       localization: { timeFormatter: chartTimeLabel },
       rightPriceScale: { scaleMargins: { top: 0.1, bottom: 0.22 } },
-      handleScroll: false,
-      handleScale: { mouseWheel: true, pinch: true, axisPressedMouseMove: false, axisDoubleClickReset: false },
+      handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: true },
+      handleScale: { mouseWheel: true, pinch: true, axisPressedMouseMove: { time: true, price: true }, axisDoubleClickReset: { time: false, price: true } },
     });
     const bg = chart.addSeries(HistogramSeries, { ...quiet, priceScaleId: 'bg', base: 0 });
     chart.priceScale('bg').applyOptions({ scaleMargins: { top: 0, bottom: 0 }, visible: false });
@@ -159,19 +159,21 @@ export function mountFlip(host, items, view, opts) {
     vol.setData(s.day.map((b) => ({ time: b.time, value: b.v, color: alpha(b.close >= b.open ? up : down, 0.3) })));
     Object.assign(s, { all, first, bg, candles });
     drawTools(s);
+    s.free = freeMove(box, () => s, { onMove: () => drawRR() });
     s.markers = createSeriesMarkers(candles, []);
     drawMarks(s);
     fit(s);
-    // Pinched in: one finger moves inside the chart instead of changing chart.
+    // Moved or zoomed: "Whole day" brings the full day back.
     chart.timeScale().subscribeVisibleLogicalRangeChange((r) => {
       requestAnimationFrame(drawRR);
-      if (s.el.clientWidth !== s.width && !s.zoomed) return; // the screen was turned: the resize observer fits the day again
-      const z = !!r && r.to - r.from < s.day.length * 0.95;
-      if (z === s.zoomed) return;
-      s.zoomed = z;
-      chart.applyOptions({ handleScroll: z ? { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false } : false });
-      s.el.querySelector('.flip-fit').hidden = !z;
+      if (!r || s.zoomed || s.el.clientWidth !== s.width) return; // the screen was turned: the resize observer fits the day again
+      const off = Math.abs(r.from + 1) > 0.5 || Math.abs(r.to - s.day.length - 0.5) > 0.5;
+      if (off && !s.used) { requestAnimationFrame(() => { if (s.chart && !s.used) fit(s); }); return; } // wider prices took some room: fit again
+      s.zoomed = off;
+      s.el.querySelector('.flip-fit').hidden = !s.zoomed;
     });
+    for (const t of ['pointerdown', 'wheel']) box.addEventListener(t, () => { s.used = true; }, { capture: true, passive: true });
+    box.addEventListener('dblclick', (e) => { if (e.clientY > box.getBoundingClientRect().bottom - chart.timeScale().height()) fit(s); });
     chart.subscribeClick((p) => {
       if (!placing || s.item !== items[index] || p.time == null) return;
       setMark(chartTimeLabel(p.time));
@@ -199,7 +201,7 @@ export function mountFlip(host, items, view, opts) {
       msg.innerHTML = `<div class="note">${err.message === 'nobars' ? 'Alpaca has no bars for this ticker and day.' : errorText(err)}</div>`;
     });
   };
-  const drop = (i) => { const s = slides.get(i); s.dead = true; s.ro?.disconnect(); s.chart?.remove(); s.chart = null; s.el.remove(); slides.delete(i); };
+  const drop = (i) => { const s = slides.get(i); s.dead = true; s.ro?.disconnect(); s.free?.destroy(); s.chart?.remove(); s.chart = null; s.el.remove(); slides.delete(i); };
 
   // ---- Tools: long / short position and indicators
   const cur = () => slides.get(index);
@@ -215,6 +217,7 @@ export function mountFlip(host, items, view, opts) {
     let i;
     if (m) { const ct = wallToChartTime(m.time, m.tz); i = s.day.length - 1; while (i > 0 && s.day[i].time > ct) i--; }
     else { const v = s.chart.timeScale().getVisibleLogicalRange(); i = Math.max(0, Math.min(s.day.length - 1, Math.round((v.from + v.to) / 2))); }
+    s.free.auto();
     placeRR(rr, side, m?.price || s.day[i].close, s.day.slice(Math.max(0, i - 12), i + 1), s.candles);
     rr.t0 = i;
   };
@@ -305,16 +308,16 @@ export function mountFlip(host, items, view, opts) {
   $('flip-unmark').onclick = () => setMark('');
   host.querySelectorAll('[data-kind]').forEach((b) => (b.onclick = () => opts.onFilter(b.dataset.kind)));
 
-  // One finger sideways changes chart. A pinch or a zoomed chart keeps the finger for the chart.
+  // On the chart, a finger moves the chart. A sideways swipe above it (title, ticker, note) goes to the next or previous one.
   let t0 = null;
   const settle = () => { track.classList.add('slide'); track.style.transform = `translateX(${-index * 100}%)`; };
-  stage.addEventListener('touchstart', (e) => {
-    if (e.target.closest('.rr-h, .ind-panel')) { t0 = null; return; }
-    if (e.touches.length > 1) { if (t0?.on) settle(); t0 = null; return; }
+  const swipe = host.querySelector('.flip');
+  swipe.addEventListener('touchstart', (e) => {
+    if (e.touches.length > 1 || !e.target.closest('.flip-top, .flip-head, .flip-note, .flip-msg')) { if (t0?.on) settle(); t0 = null; return; }
     const t = e.touches[0];
-    t0 = slides.get(index)?.zoomed ? null : { x: t.clientX, y: t.clientY, at: e.timeStamp, dx: 0, on: false };
+    t0 = { x: t.clientX, y: t.clientY, at: e.timeStamp, dx: 0, on: false };
   }, { capture: true, passive: true });
-  stage.addEventListener('touchmove', (e) => {
+  swipe.addEventListener('touchmove', (e) => {
     if (!t0) return;
     const t = e.touches[0], dx = t.clientX - t0.x, dy = t.clientY - t0.y;
     if (!t0.on) {
@@ -334,8 +337,8 @@ export function mountFlip(host, items, view, opts) {
     if (e.type === 'touchend' && (fast || Math.abs(g.dx) > stage.clientWidth * 0.25)) show(index + (g.dx < 0 ? 1 : -1));
     else settle();
   };
-  stage.addEventListener('touchend', end, { capture: true, passive: true });
-  stage.addEventListener('touchcancel', end, { capture: true, passive: true });
+  swipe.addEventListener('touchend', end, { capture: true, passive: true });
+  swipe.addEventListener('touchcancel', end, { capture: true, passive: true });
 
   // Computers can also hide the browser itself (iPhone has no such option for web pages).
   $('flip-fs').hidden = !!navigator.maxTouchPoints || !document.fullscreenEnabled;
