@@ -3,6 +3,7 @@
 An offline-first trade journal for iPhone and iPad (installable web app).
 
 - Import fills from TradingView Paper Trading (Order History CSV), TradeZero, Cobra Trading / DAS, or any broker CSV (columns are matched automatically and can be adjusted).
+- On import, choose between replacing the account's trades (a full export, like TradingView's) and adding only the new ones (a broker's monthly CSV). Replacing keeps the pattern, stop and notes of every trade that is in the file, says what will be deleted, and can be undone right after.
 - Fills are combined into round-trip trades (scale-ins, partial exits, flips).
 - Tag each trade with a pattern, stop and target; stats per pattern and overall: win rate, avg $ P/L, planned R:R, realized R, profit factor.
 - Equity curve, daily P/L calendar.

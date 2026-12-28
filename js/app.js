@@ -114,6 +114,8 @@ async function onRemote(remote) {
   const a = document.activeElement;
   // The flip-through also stays as it is: your own changes come back through here and would reset the chart.
   if (location.hash.startsWith('#flip/') && document.querySelector('.flip')) return;
+  // So does an import in progress: its result and Undo button would disappear.
+  if (location.hash === '#import' && document.getElementById('go')) return;
   if (!a || !['INPUT', 'TEXTAREA', 'SELECT'].includes(a.tagName)) route();
 }
 function onSyncStatus(st, detail) {
@@ -973,7 +975,7 @@ function more() {
       <div class="row" style="flex-wrap:wrap;gap:8px"><button class="danger" id="wipetr">Delete my trades only</button><button class="danger" id="wipe">Delete all data</button></div>
       <p class="small muted" style="margin-top:8px">“Delete my trades only” keeps your playbook, library charts, fees and settings, so you can re-import a fresh CSV.</p>
     </div>
-    <p class="small muted" style="text-align:center">Trade Review · version 19 · works offline<br>Charts by <a href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView Lightweight Charts™</a></p>
+    <p class="small muted" style="text-align:center">Trade Review · version 20 · works offline<br>Charts by <a href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView Lightweight Charts™</a></p>
   `);
   document.getElementById('themeseg').onclick = (e) => {
     const b = e.target.closest('button'); if (!b) return;
@@ -1055,7 +1057,7 @@ function importView() {
     <h4 class="label sec" style="margin-top:4px"><span class="step-n">1</span>Export from your platform</h4>
     <div class="card">
       <details open><summary><b>TradingView (paper or live account)</b></summary><p class="small">On a computer, open the trading panel under the chart (Paper Trading or your connected broker), go to <b>Order History</b>, open the column settings and turn on all columns, then use the download icon (top-right of the table) and pick Order history.</p></details>
-      <p class="small muted">Re-importing the same file is safe: fills already in the app are skipped.</p>
+      <p class="small muted">After you choose the file, you can replace the trades already in the app or only add the new ones.</p>
     </div>
     <h4 class="label sec"><span class="step-n">2</span>Choose the file</h4>
     <div class="card form">
@@ -1089,8 +1091,34 @@ function showMapping(box, parsed, fileName) {
     ${C.FIELDS.map((f) => `<label>${f.label}<select data-f="${f.id}">${colOpts(mapping[f.id] ?? -1)}</select></label>`).join('')}
     <label>Fee columns (added together)<div class="small" id="feecols">${parsed.headers.map((h, i) => `<label style="display:inline-flex;gap:4px;margin-right:10px;align-items:center"><input type="checkbox" value="${i}" ${mapping.fees?.includes(i) ? 'checked' : ''} style="min-height:auto;width:auto">${esc(h)}</label>`).join('')}</div></label>
     <div id="preview"></div>
-    <button id="go">Import</button>
+    <fieldset class="import-mode" id="mode" hidden><legend></legend>
+      <label><input type="radio" name="mode" value="replace"><span><b>Replace all</b><span>For a full export, such as TradingView’s history since the start.</span></span></label>
+      <label><input type="radio" name="mode" value="add"><span><b>Add new trades</b><span>For part of your history, such as a broker’s monthly CSV.</span></span></label>
+      <p class="small" id="modeinfo" aria-live="polite"></p>
+    </fieldset>
+    <button id="go" class="primary">Import</button>
     <div id="result"></div>`;
+  const go = box.querySelector('#go');
+  box.querySelector(`#mode input[value="${remembered?.mode === 'replace' ? 'replace' : 'add'}"]`).checked = true;
+  const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+  const isReplace = () => !box.querySelector('#mode').hidden && box.querySelector('#mode input:checked').value === 'replace';
+  const newFills = (fills) => { const have = new Set(state.fills.map((f) => f.key)); return fills.filter((f) => !have.has(f.key)); };
+  const lossText = (p) => `${count(p.removed, 'trade')} not in this file will be deleted${p.lostReviews ? `, including ${p.lostReviews} you reviewed` : ''}.`;
+  // The choice only shows when the account already has trades.
+  const showMode = (fills) => {
+    const p = C.planReplace(state, fills, source);
+    const el = box.querySelector('#mode');
+    el.hidden = !p.before || !fills.length;
+    el.querySelector('legend').textContent = p.elsewhere === p.before
+      ? 'These trades are already in your other account'
+      : `You already have ${count(p.before - p.elsewhere, 'trade')} in “${C.SOURCES[source]}”`;
+    const fresh = newFills(fills).length;
+    const info = el.querySelector('#modeinfo');
+    info.innerHTML = isReplace()
+      ? `${p.removed ? `<b class="neg">${lossText(p)}</b>` : 'Every trade you have is in this file, so none will be lost.'}${p.doubles > p.elsewhere ? ` ${count(p.doubles - p.elsewhere, 'duplicate')} will be cleaned up.` : ''}${p.elsewhere ? ` The ${count(p.elsewhere, 'trade')} also saved in your other account will be removed there.` : ''} Patterns, stops and notes stay on the trades that are in the file. Trades added by hand${p.elsewhere ? '' : ' and other accounts'} are not touched.`
+      : `${count(fresh, 'new fill')} to add, ${fills.length - fresh} already in the app. Nothing is deleted.`;
+    go.textContent = el.hidden ? 'Import' : isReplace() ? 'Replace my trades' : 'Add new trades';
+  };
   const read = () => {
     box.querySelectorAll('select[data-f]').forEach((s) => (mapping[s.dataset.f] = +s.value));
     mapping.fees = [...box.querySelectorAll('#feecols input:checked')].map((c) => +c.value);
@@ -1102,19 +1130,42 @@ function showMapping(box, parsed, fileName) {
     const tr = C.buildTrades(fills);
     box.querySelector('#preview').innerHTML = `<div class="note">${fills.length} fills → ${tr.length} trades${skipped.length ? `, ${skipped.length} rows skipped (${esc(skipped.slice(0, 3).map((s) => `row ${s.row}: ${s.reason}`).join('; '))}${skipped.length > 3 ? '…' : ''})` : ''}.</div>
       ${fills.length ? `<div class="table-wrap"><table><tr><th>Time</th><th>Symbol</th><th>Side</th><th>Qty</th><th>Price</th><th>Fees</th></tr>${fills.slice(0, 5).map((f) => `<tr><td>${f.time.replace('T', ' ')}</td><td>${esc(f.symbol)}</td><td>${f.side}</td><td>${f.qty}</td><td>${f.price}</td><td>${f.fees.toFixed(2)}</td></tr>`).join('')}</table></div>` : ''}`;
-    box.querySelector('#go').disabled = !fills.length;
+    go.disabled = !fills.length;
+    showMode(fills);
     return fills;
   };
   box.addEventListener('change', preview);
   preview();
-  box.querySelector('#go').onclick = async () => {
+  go.onclick = async () => {
     const fills = preview();
-    const have = new Set(state.fills.map((f) => f.key));
-    const fresh = fills.filter((f) => !have.has(f.key));
-    state.fills.push(...fresh);
-    state.settings.mappings[sig] = { mapping: { ...mapping }, source };
+    const result = box.querySelector('#result');
+    const replace = isReplace();
+    const next = `<p><a class="btn" href="#trades?untagged=1">Tag patterns and stops</a></p>`;
+    // Until the first sync is done, this device merges with the cloud, which would bring the replaced trades back.
+    if (replace && Sync.getUser() && !syncReady) {
+      result.innerHTML = `<p class="neg">${Sync.getStatus() === 'error' ? 'Cloud sync has a problem, so the old trades would come back. Fix it in Settings › Cloud sync or sign out, then try again.' : 'Cloud sync is still loading. Try again in a few seconds.'} Nothing was changed.</p>`;
+      return;
+    }
+    const plan = replace && C.planReplace(state, fills, source);
+    if (plan && plan.removed && !confirm(`Replace your ${count(plan.before, 'trade')} with the ${plan.after} in this file? ${lossText(plan)}${Sync.getUser() ? ' Your other devices change too.' : ''}`)) return;
+    const before = { fills: state.fills, tags: state.tags };
+    const fresh = newFills(fills);
+    if (plan) { state.fills = plan.fills; state.tags = plan.tags; }
+    else state.fills = state.fills.concat(fresh);
+    state.settings.mappings[sig] = { mapping: { ...mapping }, source, mode: box.querySelector('#mode').hidden ? remembered?.mode || 'add' : replace ? 'replace' : 'add' };
     await save();
-    box.querySelector('#result').innerHTML = `<p class="pos"><b>Imported ${fresh.length} new fills</b>${fills.length - fresh.length ? ` (${fills.length - fresh.length} already in the app)` : ''}.</p><p><a class="btn" href="#trades?untagged=1">Tag patterns and stops</a></p>`;
+    preview();
+    if (!plan) {
+      result.innerHTML = `<p class="pos"><b>Imported ${count(fresh.length, 'new fill')}</b>${fills.length - fresh.length ? ` (${fills.length - fresh.length} already in the app)` : ''}.</p>${next}`;
+      return;
+    }
+    result.innerHTML = `<p class="pos"><b>Replaced: you now have ${count(plan.after, 'trade')} in this account</b>${plan.keptReviews ? ` (${count(plan.keptReviews, 'review')} kept)` : ''}.</p>${next}<p><button class="secondary" id="undo">Undo</button></p>`;
+    result.querySelector('#undo').onclick = async () => {
+      Object.assign(state, before);
+      await save();
+      preview();
+      result.innerHTML = '<p><b>Undone.</b> Your previous trades are back.</p>';
+    };
   };
 }
 

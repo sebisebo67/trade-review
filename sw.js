@@ -1,6 +1,6 @@
 // Offline cache for the app shell. Bump VERSION on every release, or installed apps keep the previous one.
 // A version is downloaded whole, then served whole: files of two versions never mix.
-const VERSION = 'tr-v21';
+const VERSION = 'tr-v22';
 const ASSETS = [
   './', './index.html', './styles.css', './manifest.webmanifest',
   './js/app.js', './js/core.js', './js/store.js', './js/charts.js', './js/replay.js', './js/flip.js', './js/tools.js', './js/indicators.js', './js/sync.js', './js/game.js', './js/intro.js', './js/recap.js', './js/insights.js', './fonts/inter.woff2', './js/firebase-config.js', './vendor/firebase.mjs',
