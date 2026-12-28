@@ -1768,12 +1768,14 @@ function pbDetail(key, params) {
       <h2 class="pb-name">${impulse ? 'Off-plan / impulse' : patDot(key) + esc(patternLabel(key).split(' › ').pop())}</h2>
       <div class="pb-meta">${impulse ? '<span>Trades that match none of your setups. They always count as “plan not respected”.</span>' : `<span>${ex.length} chart${ex.length === 1 ? '' : 's'}</span><span>${sims.length} practice session${sims.length === 1 ? '' : 's'}</span>`}
       ${g ? `<button class="focus-btn${isFocus ? ' on' : ''}" id="pfocus" aria-pressed="${isFocus}">${isFocus ? '★ Focus' : '☆ Make it my focus'}</button>` : ''}</div>
-      ${impulse ? '' : ex.length ? `<a class="btn primary practice-btn" href="#sim?pattern=${encodeURIComponent(key)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></svg>Practise on a mystery chart</a>
-      <a class="btn secondary flip-btn" href="#flip/${encodeURIComponent(key)}"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="5" width="10" height="14" rx="2"/><path d="M3.5 8v8M20.5 8v8"/></svg>Flip through the charts</a>` : ''}
+      ${impulse ? '' : ex.length ? `<div class="pb-cta"><a class="btn primary practice-btn" href="#sim?pattern=${encodeURIComponent(key)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></svg>Practise on a mystery chart</a>
+      <a class="btn secondary flip-btn" href="#flip/${encodeURIComponent(key)}"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="5" width="10" height="14" rx="2"/><path d="M3.5 8v8M20.5 8v8"/></svg>Flip through the charts</a></div>` : ''}
     </div>
-    ${impulse ? '' : `
+    <div class="${impulse ? '' : 'pb-cols'}">
+    ${impulse ? '' : `<div class="pb-rules">
     <div class="sec-h"><h4 class="label">Rules</h4>${hasRules && !editing ? `<a class="small" href="#pb/${encodeURIComponent(key)}?edit=1">Edit</a>` : ''}</div>
     ${editing ? ruleForm : ruleRead}
+    </div><div class="pb-lib">
     <div class="sec-h"><h4 class="label">Chart library · ${ex.length}</h4>${ex.length ? '<span class="small muted">Tap a chart to replay or simulate it</span>' : ''}</div>
     <div class="ex-grid">
       <a class="ex-tile add" href="#libadd?pattern=${encodeURIComponent(key)}"><span class="plus">+</span><b>Add a potential trade</b><span>Any ticker, any date. Never counts in your P&amp;L.</span></a>
@@ -1787,14 +1789,15 @@ function pbDetail(key, params) {
       <div class="r">${cellP('Win rate', pct(simWins / sims.length))}${cellP('Avg R', simRs.length ? num(simRs.reduce((a, x) => a + x.r, 0) / simRs.length, 2) + ' R' : '–')}</div>
     </div>
     <div class="list" style="margin-top:10px">${sims.slice(0, 5).map((x) => `<a class="item" href="${x.libId ? '#lib/' + encodeURIComponent(x.libId) : `#sim?symbol=${encodeURIComponent(x.symbol)}&date=${x.date}`}"><div><span class="sym">${esc(x.symbol)}</span> <span class="meta">${fmtDate(x.date)}</span><div class="meta">${x.fills.length} order${x.fills.length === 1 ? '' : 's'}${x.r != null ? ' · ' + num(x.r, 2) + 'R' : ''} · ${new Date(x.created).toLocaleDateString()}</div></div><div class="amt ${cls(x.pnl)}">${money(x.pnl)}</div></a>`).join('')}</div>`
-    : `<div class="card small muted">${ex.length ? 'No practice yet. Tap “Practise on a mystery chart”: the ticker and date stay hidden until the end.' : 'Add charts to the library first, then practise on them here.'}</div>`}`}
-    <div class="sec-h"><h4 class="label">In your real trading</h4>${st.count ? `<a class="small" href="${journalLink}">Open in Journal ›</a>` : ''}</div>
+    : `<div class="card small muted">${ex.length ? 'No practice yet. Tap “Practise on a mystery chart”: the ticker and date stay hidden until the end.' : 'Add charts to the library first, then practise on them here.'}</div>`}</div>`}
+    <div class="pb-real"><div class="sec-h"><h4 class="label">In your real trading</h4>${st.count ? `<a class="small" href="${journalLink}">Open in Journal ›</a>` : ''}</div>
     ${st.count ? `<div class="card statgrid real-box">
       <div class="r">${cellP('Trades', st.count, `win ${pct(st.winRate)}`)}${cellP('Avg / trade', money(st.avgPnl), `net ${money(st.total)}`, cls(st.avgPnl))}</div>
       ${followed.length || broken.length ? `<div class="r">${cellP(`Rules followed · ${followed.length}`, followed.length ? money(sf.avgPnl) : '–', followed.length ? 'per trade · win ' + pct(sf.winRate) : '', cls(sf.avgPnl))}${cellP(`Rules broken · ${broken.length}`, broken.length ? money(sb.avgPnl) : '–', broken.length ? 'per trade · win ' + pct(sb.winRate) : '', cls(sb.avgPnl))}</div>` : `<div class="r"><div class="c small muted">Review your trades to compare rules followed and rules broken.</div></div>`}
       ${hourRows.length > 1 ? `<div class="hours"><div class="k">Win rate by hour of entry</div>${hourRows.map((r) => `<div class="hr"><span>${String(r.h).padStart(2, '0')}h</span><div class="bar"><i style="width:${Math.round(r.wr * 100)}%" class="${r.tot >= 0 ? 'p' : 'n'}"></i></div><span class="muted">${pct(r.wr)} · ${r.n}</span></div>`).join('')}</div>` : ''}
       ${topMist.length ? `<div class="mist"><div class="k">Mistakes that come back</div>${topMist.map(([m, n]) => `<span class="chip on bad">${esc(m)} · ${n}</span>`).join('')}</div>` : ''}
-    </div>` : '<div class="card small muted">No real trade with this pattern in this period. That is fine: the playbook is for charts and practice. Your trade stats appear here once you trade it.</div>'}
+    </div>` : '<div class="card small muted">No real trade with this pattern in this period. That is fine: the playbook is for charts and practice. Your trade stats appear here once you trade it.</div>'}</div>
+    </div>
     ${g ? `<div class="pb-manage"><button class="link-btn" id="pren">Rename</button><span class="dot"></span><button class="link-btn neg" id="pdel">Delete pattern</button></div><div class="small neg" id="pmsg" style="text-align:center"></div>` : ''}`);
   const drawExamples = (kind) => {
     const box = document.getElementById('exgrid'); if (!box) return;
