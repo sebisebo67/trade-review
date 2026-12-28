@@ -296,6 +296,48 @@ export function buildTrades(fills) {
   return trades;
 }
 
+const hasReview = (tag) => !!tag && Object.values(tag).some((v) => (v && typeof v === 'object' ? Object.keys(v).length > 0 : v != null && v !== '' && v !== false));
+
+// Work out what replacing every fill of one account with the fills of a file does, without changing `st`.
+// Copies of the file's own fills that were imported under another account go too.
+// The review (pattern, stop, notes…) stays on each trade that is also in the file. If the time of a trade
+// changed between two exports, it is recognised by its symbol, side and first fill, within a day. Trades that
+// an earlier import left twice (or merged into one of double size) end up once, with their reviews combined.
+export function planReplace(st, fills, source) {
+  const bare = (f) => f.key.slice(f.source.length);
+  const inFile = new Set(fills.map(bare));
+  const goes = (f) => f.source === source || inFile.has(bare(f));
+  const old = buildTrades(st.fills.filter(goes));
+  const next = buildTrades(fills);
+  const reviewed = (t) => hasReview(st.tags[t.id]);
+  const oldIds = new Set(old.map((t) => t.id));
+  const nextIds = new Set(next.map((t) => t.id));
+  const tags = { ...st.tags };
+  const taken = new Set(); // trades of the file already matched with an earlier copy
+  let removed = 0, doubles = 0, lostReviews = 0;
+  const near = (a, b) => Math.abs(a - b) < 1e-6;
+  // Reviewed trades choose first, so a review never loses its place to a trade without one.
+  const missing = old.filter((t) => !nextIds.has(t.id)).sort((a, b) => reviewed(b) - reviewed(a));
+  for (const t of missing) {
+    delete tags[t.id];
+    const gap = (x) => Math.abs(Date.parse(x.entryTime) - Date.parse(t.entryTime));
+    const same = (x) => near(x.qty, t.qty) && near(x.entryPrice, t.entryPrice) && near(x.exitPrice, t.exitPrice);
+    const free = (x) => !taken.has(x.id) && (reviewed(t) ? !hasReview(tags[x.id]) : !oldIds.has(x.id));
+    const twin = next.filter((x) => x.symbol === t.symbol && x.side === t.side && gap(x) <= 864e5
+      && t.fills.some((f) => f.side === x.fills[0].side && near(f.qty, x.fills[0].qty) && near(f.price, x.fills[0].price))
+      && (same(x) || free(x))).sort((a, b) => same(b) - same(a) || free(b) - free(a) || gap(a) - gap(b))[0];
+    if (!twin) { removed++; if (reviewed(t)) lostReviews++; continue; }
+    if (taken.has(twin.id) || oldIds.has(twin.id)) doubles++;
+    taken.add(twin.id);
+    if (reviewed(t)) tags[twin.id] = { ...st.tags[t.id], ...Object.fromEntries(Object.entries(tags[twin.id] || {}).filter(([k, v]) => hasReview({ [k]: v }))) };
+  }
+  return {
+    fills: st.fills.filter((f) => !goes(f)).concat(fills), tags, before: old.length, after: next.length, removed, doubles, lostReviews,
+    keptReviews: next.filter((t) => hasReview(tags[t.id])).length,
+    elsewhere: old.filter((t) => t.source !== source).length,
+  };
+}
+
 function finalize(t, isOpen) {
   t.open = isOpen;
   t.qty = t._eq;
