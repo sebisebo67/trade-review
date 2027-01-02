@@ -2,7 +2,7 @@
 import * as I from './indicators.js';
 import { createChart, CandlestickSeries, HistogramSeries, LineSeries, createSeriesMarkers, LineStyle, CrosshairMode } from '../vendor/lightweight-charts.mjs';
 import { RR_ICON, OPT_KEY, indChips, indicatorPanel, placeRR, flipRR, ratioRR, rrPickHtml, rrSumHtml, positionLayer, freeMove, sessionZones } from './tools.js';
-import { fetchBars, errorText, toChartTime, wallToChartTime, chartTimeLabel, css, alpha } from './replay.js';
+import { canHideBrowser, fetchBars, errorText, toChartTime, wallToChartTime, chartTimeLabel, css, alpha } from './replay.js';
 
 const TF = 5; // minutes per bar: a whole day (4:00 to 20:00) stays readable on a phone
 const BACK = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 6.5L9 12l5.5 5.5"/></svg>';
@@ -339,8 +339,8 @@ export function mountFlip(host, items, view, opts) {
   swipe.addEventListener('touchend', end, { capture: true, passive: true });
   swipe.addEventListener('touchcancel', end, { capture: true, passive: true });
 
-  // Computers can also hide the browser itself (iPhone has no such option for web pages).
-  $('flip-fs').hidden = !!navigator.maxTouchPoints || !document.fullscreenEnabled;
+  // Computers can also hide the browser itself (not iPhone or iPad: see canHideBrowser).
+  $('flip-fs').hidden = !canHideBrowser();
   $('flip-fs').onclick = () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => {});
 
   const onKey = (e) => {
