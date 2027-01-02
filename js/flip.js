@@ -1,7 +1,7 @@
 // Flip through full-day charts one at a time, to train the eye on a pattern. No replay, no simulation.
 import * as I from './indicators.js';
 import { createChart, CandlestickSeries, HistogramSeries, LineSeries, createSeriesMarkers, LineStyle, CrosshairMode } from '../vendor/lightweight-charts.mjs';
-import { RR_ICON, OPT_KEY, indChips, indicatorPanel, placeRR, flipRR, ratioRR, rrPickHtml, rrSumHtml, positionLayer, freeMove } from './tools.js';
+import { RR_ICON, OPT_KEY, indChips, indicatorPanel, placeRR, flipRR, ratioRR, rrPickHtml, rrSumHtml, positionLayer, freeMove, sessionZones } from './tools.js';
 import { fetchBars, errorText, toChartTime, wallToChartTime, chartTimeLabel, css, alpha } from './replay.js';
 
 const TF = 5; // minutes per bar: a whole day (4:00 to 20:00) stays readable on a phone
@@ -89,7 +89,7 @@ export function mountFlip(host, items, view, opts) {
   const drawTools = (s) => {
     if (!s.candles) return;
     const { chart, all, first, day } = s;
-    s.bg.setData(day.map((b) => { const min = (b.time % 86400) / 60; return { time: b.time, value: 1, color: settings.chExt !== false && (min < 570 || min >= 960) ? css('--ext-shade') : 'rgba(0,0,0,0)' }; }));
+    s.zones.set(day, day.length, settings.chExt !== false);
     if (s.prevLine) { s.candles.removePriceLine(s.prevLine); s.prevLine = null; }
     const prev = all.slice(0, first).filter((b) => b.time % 86400 < 16 * 3600).pop();
     if (prev && settings.chLvl !== false) s.prevLine = s.candles.createPriceLine({ price: prev.close, color: css('--ink-3'), lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: 'prev close' });
@@ -149,15 +149,14 @@ export function mountFlip(host, items, view, opts) {
       handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: true },
       handleScale: { mouseWheel: true, pinch: true, axisPressedMouseMove: { time: true, price: true }, axisDoubleClickReset: { time: false, price: true } },
     });
-    const bg = chart.addSeries(HistogramSeries, { ...quiet, priceScaleId: 'bg', base: 0 });
-    chart.priceScale('bg').applyOptions({ scaleMargins: { top: 0, bottom: 0 }, visible: false });
     const up = css('--pos-fill'), down = css('--neg-fill');
     const candles = chart.addSeries(CandlestickSeries, { upColor: up, downColor: down, borderVisible: false, wickUpColor: up, wickDownColor: down, lastValueVisible: false, priceLineVisible: false });
     candles.setData(s.day);
+    const zones = sessionZones(chart, candles);
     const vol = chart.addSeries(HistogramSeries, { ...quiet, priceScaleId: 'vol', priceFormat: { type: 'volume' } });
     chart.priceScale('vol').applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
     vol.setData(s.day.map((b) => ({ time: b.time, value: b.v, color: alpha(b.close >= b.open ? up : down, 0.3) })));
-    Object.assign(s, { all, first, bg, candles });
+    Object.assign(s, { all, first, zones, candles });
     drawTools(s);
     s.free = freeMove(box, () => s, { onMove: () => drawRR() });
     s.markers = createSeriesMarkers(candles, []);
