@@ -71,44 +71,46 @@ async function save() {
 }
 
 // Data arriving from the cloud (another device, or the first sync on this one).
-async function onRemote(remote) {
+// `merge` adds to it what changed here and is not in the cloud yet.
+async function onRemote(remote, merge) {
   if (!syncReady) {
     // First sync on this device: merge what's here with what's in the cloud.
     syncReady = true;
-    const fills = new Map(remote.fills.map((f) => [f.key, f]));
-    for (const f of state.fills) if (!fills.has(f.key)) fills.set(f.key, f);
-    const manual = new Map(remote.manual.map((m) => [m.id, m]));
-    for (const m of state.manual) if (!manual.has(m.id)) manual.set(m.id, m);
-    const lib = new Map((remote.library || []).map((e) => [e.id, e]));
-    for (const e of state.library) if (!lib.has(e.id) || dirtyBeforeSync) lib.set(e.id, e);
-    state.library = [...lib.values()];
-    const sims = new Map((remote.sims || []).map((e) => [e.id, e]));
-    for (const e of state.sims) if (!sims.has(e.id)) sims.set(e.id, e);
-    state.sims = [...sims.values()];
+    // What it changed or deleted before, and the cloud never confirmed, still counts.
+    const ours = (part, id) => dirtyBeforeSync || Sync.wasChanged(part, id);
+    const list = (part, key, hash, wins) => {
+      const all = new Map((remote[part] || []).map((e) => [e[key], e]));
+      const mine = new Set(state[part].map((e) => e[key]));
+      for (const id of all.keys()) if (!mine.has(id) && Sync.wasDeleted(part, hash(id))) all.delete(id);
+      for (const e of state[part]) if (!all.has(e[key]) || wins(hash(e[key]))) all.set(e[key], e);
+      return [...all.values()];
+    };
+    const same = (id) => id;
+    state.fills = list('fills', 'key', Sync.h, () => false);
+    state.manual = list('manual', 'id', same, (id) => Sync.wasChanged('manual', id));
+    state.library = list('library', 'id', same, (id) => ours('library', id));
+    state.sims = list('sims', 'id', same, (id) => Sync.wasChanged('sims', id));
     const tags = { ...remote.tags };
-    for (const [id, t] of Object.entries(state.tags)) if (!tags[id] || dirtyBeforeSync) tags[id] = t;
-    state.fills = [...fills.values()];
-    state.manual = [...manual.values()];
+    for (const id of Object.keys(tags)) if (!state.tags[id] && Sync.wasDeleted('tags', Sync.h(id))) delete tags[id];
+    for (const [id, t] of Object.entries(state.tags)) if (!tags[id] || ours('tags', Sync.h(id))) tags[id] = t;
     state.tags = tags;
-    if (remote.settings && !dirtyBeforeSync) Object.assign(state.settings, remote.settings);
+    if (remote.settings && !ours('settings')) Object.assign(state.settings, remote.settings);
+    const removeMissing = Sync.hasNote();
     dirtyBeforeSync = false;
     if (remote.settings && !remote.settings.legacyDefaultsCleaned) delete state.settings.legacyDefaultsCleaned;
     flattenPatterns();
     C.dropLegacyDefaults(state);
     recompute();
     await S.set('state', state);
-    await Sync.push(state, { removeMissing: false }).catch((e) => console.warn('sync push failed', e));
+    await Sync.push(state, { removeMissing }).catch((e) => console.warn('sync push failed', e));
   } else {
-    state.fills = remote.fills;
-    state.manual = remote.manual;
-    state.tags = remote.tags;
-    state.library = remote.library || [];
-    state.sims = remote.sims || [];
-    if (remote.settings) { Object.assign(state.settings, remote.settings); if (!remote.settings.legacyDefaultsCleaned) delete state.settings.legacyDefaultsCleaned; }
+    const m = merge(state);
+    for (const k of ['fills', 'manual', 'tags', 'library', 'sims']) state[k] = m[k];
+    if (m.settings) { Object.assign(state.settings, m.settings); if (!remote.settings.legacyDefaultsCleaned) delete state.settings.legacyDefaultsCleaned; }
     const fl = flattenPatterns() | C.dropLegacyDefaults(state).length;
     recompute();
     await S.set('state', state);
-    if (fl) Sync.push(state).catch(() => {});
+    if (fl || m.resend) Sync.push(state).catch((e) => console.warn('sync push failed', e));
   }
   // Re-render unless the person is typing in a form.
   const a = document.activeElement;
@@ -119,15 +121,46 @@ async function onRemote(remote) {
   if (!a || !['INPUT', 'TEXTAREA', 'SELECT'].includes(a.tagName)) route();
 }
 function onSyncStatus(st, detail) {
-  if (st !== 'on') syncReady = st === 'syncing' ? syncReady : false;
+  if (!['on', 'syncing', 'unsent'].includes(st)) syncReady = false;
   const el = document.getElementById('syncdot');
   if (el) {
-    el.textContent = { on: '☁︎', syncing: '☁︎…', error: '☁︎!', signedout: '', off: '' }[st] || '';
-    el.title = st === 'error' ? detail || 'Sync error' : st === 'on' ? 'Synced' : st;
+    el.textContent = { on: '☁︎', syncing: '☁︎…', error: '☁︎!', unsent: '☁︎!', signedout: '', off: '' }[st] || '';
+    el.title = st === 'error' ? detail || 'Sync error' : st === 'on' ? 'Synced' : st === 'unsent' ? 'Changes not sent to the cloud' : st;
     el.className = 'syncdot ' + st;
   }
   const box = document.getElementById('syncstate');
   if (box) renderSyncCard();
+  // Reaching the cloud normally takes a second or two.
+  clearTimeout(slowTimer); syncSlow = false;
+  if (st === 'syncing') slowTimer = setTimeout(() => { syncSlow = true; syncHints(); }, 12000);
+  syncHints();
+}
+let slowTimer, syncSlow = false;
+let authDone = false; // until then, "signed out" may only mean "not known yet"
+
+// Say why trades may be missing here: a bar above every page, and a line on the page without trades.
+function syncHints() {
+  const st = Sync.getStatus();
+  const out = st === 'signedout' && authDone;
+  const page = location.hash.split('?')[0];
+  const onEmpty = document.getElementById('emptysync');
+  const bar = document.getElementById('syncbar');
+  if (st === 'on') localStorage.removeItem('syncbarOff');
+  let text = '', btn = '';
+  if (/^#(more|settings|flip|sim)\b/.test(page)) text = ''; // the sync card is right there, or the chart needs the room
+  else if (out && !onEmpty && !localStorage.getItem('syncbarOff')) { text = 'You’re not signed in, so trades from your other devices don’t show here.'; btn = 'Sign in'; }
+  else if (st === 'error') { text = 'Cloud sync has a problem. This device may not be up to date.'; btn = 'See why'; }
+  else if (st === 'unsent') { text = 'Your last changes are only on this device. The cloud refused them.'; btn = 'See why'; }
+  bar.hidden = !text;
+  bar.classList.toggle('bad', !out);
+  bar.innerHTML = text && `<span>${text}</span><a class="btn ${out ? 'primary' : 'secondary'}" href="#settings">${btn}</a>${out ? '<button class="x" aria-label="Hide">×</button>' : ''}`;
+  if (text && out) bar.querySelector('.x').onclick = () => { localStorage.setItem('syncbarOff', '1'); syncHints(); };
+  if (!onEmpty) return;
+  onEmpty.innerHTML = out ? `<div class="card"><b>Your trades are on another device?</b><p class="small muted">Sign in with the same account on both devices, and they will show here.</p><a class="btn primary" href="#settings">Sign in</a></div>`
+    : st === 'syncing' ? `<p class="small">${syncSlow ? 'Still connecting to the cloud. Check your connection.' : 'Loading your trades from the cloud…'}</p>`
+    : st === 'on' ? `<p class="small">You’re signed in as <b>${esc(Sync.getUser()?.email || '')}</b>, and this account has no trades in the cloud. Check that your other device uses the same email.</p>`
+    : '';
+  document.getElementById('emptyimport').className = 'btn ' + (out ? 'secondary' : 'primary');
 }
 function recompute() {
   trades = C.buildTrades(state.fills).concat(state.manual.map(C.manualToTrade));
@@ -229,6 +262,7 @@ function route() {
   if (!keepScroll) { void view.offsetWidth; window.scrollTo(0, 0); }
   keepScroll = false;
   fn(arg && decodeURIComponent(arg), params);
+  syncHints();
   const list = document.querySelector('.split-list');
   if (list) {
     if (oldList && oldList.dataset.q === list.dataset.q) list.scrollTop = listScroll;
@@ -533,10 +567,12 @@ function detailStats() {
 function emptyState() {
   html(`<div class="empty-state">
     <div class="empty-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 16l5-5 4 3 7-7"/><path d="M15 7h5v5"/></svg></div>
-    <h3>No trades yet</h3>
+    <h3>No trades on this device yet</h3>
+    <div id="emptysync"></div>
     <p>Import your TradingView order history (CSV), or add a trade by hand.</p>
-    <p><a class="btn primary" href="#import">Import trades</a> <a class="btn secondary" href="#add">Add a trade</a></p>
+    <p><a class="btn primary" id="emptyimport" href="#import">Import trades</a> <a class="btn secondary" href="#add">Add a trade</a></p>
   </div>`);
+  syncHints();
 }
 
 // ---------- Patterns ----------
@@ -975,7 +1011,7 @@ function more() {
       <div class="row" style="flex-wrap:wrap;gap:8px"><button class="danger" id="wipetr">Delete my trades only</button><button class="danger" id="wipe">Delete all data</button></div>
       <p class="small muted" style="margin-top:8px">“Delete my trades only” keeps your playbook, library charts, fees and settings, so you can re-import a fresh CSV.</p>
     </div>
-    <p class="small muted" style="text-align:center">Trade Review · version 20 · works offline<br>Charts by <a href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView Lightweight Charts™</a></p>
+    <p class="small muted" style="text-align:center">Trade Review · version 22 · works offline<br>Charts by <a href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView Lightweight Charts™</a></p>
   `);
   document.getElementById('themeseg').onclick = (e) => {
     const b = e.target.closest('button'); if (!b) return;
@@ -1229,6 +1265,7 @@ load().then(() => {
   document.getElementById('f-account').value = ui.account;
   route();
   Sync.init({ remote: onRemote, statusCb: onSyncStatus });
+  Sync.authKnown().then(() => { authDone = true; syncHints(); });
   runIntro({
     needLogin: async () => {
       if (localStorage.getItem('skipLogin') || !navigator.onLine || !(await Sync.getConfig())) return false;
@@ -1267,9 +1304,11 @@ async function renderSyncCard() {
       <div class="row" style="flex-wrap:wrap"><button id="si" class="primary">Sign in</button><button id="su" class="secondary">Create account</button><button id="rp" class="secondary">Forgot password</button></div>
       ${Sync.builtInConfig() ? '' : '<button id="clrcfg" class="danger">Remove Firebase config</button>'}`;
   } else {
-    body += `<p><b>${st === 'on' ? 'Synced' : st === 'syncing' ? 'Syncing…' : st === 'error' ? 'Sync problem' : st}</b> · signed in as ${esc(u.email)}</p>
+    body += `<p><b>${st === 'on' ? 'Synced' : st === 'syncing' ? 'Syncing…' : st === 'error' ? 'Sync problem' : st === 'unsent' ? 'Not sent to the cloud' : st}</b> · signed in as ${esc(u.email)}</p>
+      <p class="small">${trades.length} trade${trades.length === 1 ? '' : 's'} on this device</p>
       <p class="small muted">Imports, tags and notes made on any signed-in device show up on the others. Offline changes are sent when you’re back online.</p>
-      <button id="so" class="secondary">Sign out</button>`;
+      ${st === 'unsent' ? '<p class="small neg">The cloud refused your last changes. They are safe on this device, but your other devices don’t have them yet.</p>' : ''}
+      <div class="row" style="flex-wrap:wrap">${st === 'unsent' ? '<button id="resend" class="primary">Try again</button>' : ''}<button id="so" class="secondary">Sign out</button></div>`;
   }
   body += '<div class="small" id="smsg"></div>';
   box.innerHTML = body;
@@ -1282,6 +1321,7 @@ async function renderSyncCard() {
   on('si', async () => { msg('Signing in…'); await Sync.signIn(...creds(), false); });
   on('su', async () => { msg('Creating account…'); await Sync.signIn(...creds(), true); });
   on('rp', async () => { await Sync.resetPassword(creds()[0]); msg('Password reset email sent.'); });
+  on('resend', () => Sync.push(state));
   on('so', async () => { await Sync.signOutNow(); });
 }
 function friendly(e) {
