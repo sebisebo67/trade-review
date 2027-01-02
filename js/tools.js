@@ -142,16 +142,18 @@ export function positionLayer(layer, rr, ctx, { redraw, onDrop }) {
         const { chart, candles, box } = ctx();
         e.preventDefault(); e.stopPropagation(); h.setPointerCapture(e.pointerId); h.classList.add('drag');
         const rect = box.getBoundingClientRect(), which = h.dataset.h;
-        const startE = rr.entry, startS = rr.stop, startT = rr.target, x0 = e.clientX;
-        const startLogical = rr.t0;
+        const x0 = e.clientX, startLogical = rr.t0;
         const move = (ev) => {
           const price = candles.coordinateToPrice(ev.clientY - rect.top); if (price == null) return;
+          // Each level moves alone, so the R:R changes with it. It stops just before the next level: stop, entry, target stay in order.
+          const d = rr.side === 'long' ? 1 : -1, tick = rr.entry < 1 ? 0.0001 : 0.01;
+          const beyond = (p, level) => d * Math.max(d * p, d * level + tick), before = (p, level) => d * Math.min(d * p, d * level - tick);
           if (which === 'entry') {
-            const d = price - startE; rr.entry = startE + d; rr.stop = startS + d; rr.target = startT + d;
+            rr.entry = beyond(rr.target == null ? price : before(price, rr.target), rr.stop);
             const l = chart.timeScale().coordinateToLogical((chart.timeScale().logicalToCoordinate(startLogical) ?? 0) + ev.clientX - x0);
             if (l != null) rr.t0 = Math.round(l);
-          } else if (which === 'stop') { if (rr.side === 'long' ? price < rr.entry : price > rr.entry) rr.stop = price; }
-          else if (rr.side === 'long' ? price > rr.entry : price < rr.entry) rr.target = price;
+          } else if (which === 'stop') rr.stop = before(price, rr.entry);
+          else rr.target = beyond(price, rr.entry);
           redraw();
         };
         const up = () => { h.classList.remove('drag'); onDrop?.(); h.removeEventListener('pointermove', move); h.removeEventListener('pointerup', up); h.removeEventListener('pointercancel', up); };

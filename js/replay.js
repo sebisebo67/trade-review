@@ -630,7 +630,7 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
     const id = b.dataset.i;
     if (id === 'edit') indPanel.toggle();
     else if (id === 'plan') { if (rr.plan) closePlan(); else openPlan(); }
-    else if (id === 'rr') { if (rr.plan) closePlan(); rr.on = !rr.on; if (!rr.on) rr.side = null; drawRR(); }
+    else if (id === 'rr') { if (rr.plan) closePlan(); rr.on = !rr.on; if (!rr.on) rr.side = null; fitRR(); drawRR(); }
     else if (id.startsWith('x')) { const ind = indPanel.find(id.slice(1)); ind.on = !ind.on; saveSettings(); rebuild(); }
     else { settings[OPT_KEY[id]] = !opt(id); saveSettings(); if (chart && data.length) render(true); }
     paintInds();
@@ -641,6 +641,7 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
     free?.auto();
     placeRR(rr, side, px, data.slice(Math.max(0, idx - 12), idx + 1), candles);
     rr.t0 = Math.max(0, idx - 2);
+    fitRR();
     drawRR();
   };
   // ---- Stop and target of the trade under review
@@ -653,14 +654,15 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
     toBar(i);
   };
   // Keep the entry, stop and target in the visible price range.
-  const fitPlan = () => {
-    if (rr.plan) { // not while dragging: the scale would run away from the finger
+  const fitRR = () => {
+    if (!candles) return;
+    if (rr.on && rr.side) { // not while dragging: the scale would run away from the finger
       const p = [rr.entry, rr.stop, rr.target].filter((v) => v != null);
       rr.fit = { lo: Math.min(...p), hi: Math.max(...p) };
     }
     candles.applyOptions({ autoscaleInfoProvider: (original) => {
       const info = original();
-      if (!rr.plan || !info?.priceRange) return info;
+      if (!rr.on || !rr.side || !info?.priceRange) return info;
       const { minValue, maxValue } = info.priceRange;
       return { ...info, priceRange: { minValue: Math.min(minValue, rr.fit.lo), maxValue: Math.max(maxValue, rr.fit.hi) } };
     } });
@@ -678,21 +680,21 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
     const level = dir > 0 ? Math.min(...near.map((b) => b.low)) : Math.max(...near.map((b) => b.high));
     rr.stop = saved(tag?.stop, -dir) ?? entry - dir * Math.max((entry - level) * dir, entry * 0.01);
     rr.target = saved(tag?.target, dir);
-    fitPlan();
+    fitRR();
     render(true);
     paintInds();
     return true;
   };
   const closePlan = () => {
     Object.assign(rr, { on: false, plan: false, side: null, target: null });
-    fitPlan();
+    fitRR();
     drawRR(); drawMarkers(); paintInds();
   };
   if (opts.onPlan) {
     slot.openPlan = openPlan;
     slot.refreshPlan = () => { if (chart && data.length) drawMarkers(); };
   }
-  const rrLayer = positionLayer(slot.querySelector('#rr-layer'), rr, () => ({ chart, candles, box }), { redraw: () => drawRR(), onDrop: () => { if (rr.plan) fitPlan(); } });
+  const rrLayer = positionLayer(slot.querySelector('#rr-layer'), rr, () => ({ chart, candles, box }), { redraw: () => drawRR(), onDrop: () => fitRR() });
   function drawRR() {
     const layer = slot.querySelector('#rr-layer'), panel = slot.querySelector('#rr-panel');
     if (!layer) return;
@@ -725,10 +727,11 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
     else if (r === 'clear') { rr.side = null; }
     else if (r === 'cancel') closePlan();
     else if (r === 'save') { const v = [fmtP(rr.stop), rr.target == null ? '' : fmtP(rr.target)]; closePlan(); opts.onPlan(...v); }
-    else if (r === 'notarget') { rr.target = null; fitPlan(); }
+    else if (r === 'notarget') { rr.target = null; }
     else if (r === 'flip') flipRR(rr);
     else if (r === 'use') { const st = slot.querySelector('#sim-stop'); if (st) { st.value = fmtP(rr.stop); st.dispatchEvent(new Event('change')); } }
-    else { ratioRR(rr, +r); if (rr.plan) fitPlan(); }
+    else ratioRR(rr, +r);
+    fitRR();
     drawRR();
   };
   paintInds();

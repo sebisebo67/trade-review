@@ -1011,7 +1011,7 @@ function more() {
       <div class="row" style="flex-wrap:wrap;gap:8px"><button class="danger" id="wipetr">Delete my trades only</button><button class="danger" id="wipe">Delete all data</button></div>
       <p class="small muted" style="margin-top:8px">“Delete my trades only” keeps your playbook, library charts, fees and settings, so you can re-import a fresh CSV.</p>
     </div>
-    <p class="small muted" style="text-align:center">Trade Review · version 23 · works offline<br>Charts by <a href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView Lightweight Charts™</a></p>
+    <p class="small muted" style="text-align:center">Trade Review · version 25 · works offline<br>Charts by <a href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView Lightweight Charts™</a></p>
   `);
   document.getElementById('themeseg').onclick = (e) => {
     const b = e.target.closest('button'); if (!b) return;
