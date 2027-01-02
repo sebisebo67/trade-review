@@ -724,7 +724,8 @@ html:has(.chart-fs) { overflow: hidden; }
 .chart-fs .fs-btn { grid-area: fs; justify-self: end; margin-right: 12px; background: var(--surface-3); color: var(--ink); }
 .chart-fs .ind-bar { grid-area: ind; margin: 0 12px; touch-action: pan-x; }
 .chart-fs .chart-wrap { grid-area: chart; align-self: stretch; min-height: 0; }
-.chart-fs #lw { position: absolute !important; inset: 0; height: auto !important; border-radius: 0 !important; }
+/* .chart-wrap is there to win over the chart heights set for .bleed on each screen size. */
+.chart-fs .chart-wrap #lw { position: absolute !important; inset: 0; height: auto !important; border-radius: 0 !important; }
 .chart-fs .ind-panel { grid-area: chart; align-self: start; justify-self: center; z-index: 5; width: calc(100% - 24px); max-width: 560px; max-height: 100%; margin: 0; overflow-y: auto; touch-action: pan-y;
   background: var(--surface-hi); box-shadow: var(--glass-shadow); }
 .chart-fs .rr-panel { grid-area: rr; margin: 0 12px; }
@@ -756,6 +757,17 @@ html:has(.chart-fs) { overflow: hidden; }
   .chart-fs { row-gap: 4px; padding-top: calc(4px + var(--safe-t)); padding-bottom: calc(4px + var(--safe-b)); }
   .chart-fs .ctl { width: 34px; height: 34px; } .chart-fs .ctl.play { width: 38px; height: 38px; } .chart-fs .ctl-pill { padding: 2px 4px; }
 }
+/* Chart alone: it takes the whole screen, and the replay controls float over it. */
+.fs-only { display: none; }
+.chart-fs #fs-tools, .fs-bare #fs-exit { display: grid; place-items: center; }
+.chart-fs #fs-tools.on { color: var(--accent-text); }
+.chart-fs.fs-bare { display: block; padding: var(--safe-t) env(safe-area-inset-right, 0px) max(0px, calc(var(--safe-b) - 14px)) 0; }
+.chart-fs.fs-bare > :not(.chart-wrap, .ctl-bar), .fs-bare .ctl-opts { display: none; }
+.fs-bare .chart-wrap { height: 100%; }
+.chart-fs.fs-bare .ctl-bar { position: absolute; left: 50%; bottom: calc(40px + var(--safe-b)); transform: translateX(-50%); z-index: 5; margin: 0; transition: opacity .3s; }
+.fs-bare .ctl-pill { padding: 3px 5px; }
+.fs-bare .ctl { width: 40px; height: 40px; }
+.fs-bare.fs-idle .ctl-bar:not(:hover, :has(:focus-visible)) { opacity: .3; }
 
 /* ---------- Trade page: short review ---------- */
 .t-actions { margin-bottom: 14px; }
@@ -821,7 +833,7 @@ details.fold summary > span { margin-left: auto; margin-right: 10px; font-weight
   main:has(.desk-cols), main:has(.split), main:has(.pcards), main:has(#replay-slot) { max-width: 1680px; }
   .pcards { grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); }
   .bleed { margin-left: 0; margin-right: 0; }
-  .bleed .tf-row, .bleed .ind-bar, .bleed .ind-panel, .bleed .rr-panel, .bleed #rstat, .bleed .ctl-bar, .bleed .sim, .bleed #sim-sum { margin-left: 0; margin-right: 0; }
+  .bleed :not(.chart-fs) > :is(.tf-row, .ind-bar, .ind-panel, .rr-panel, #rstat, .ctl-bar, .sim, #sim-sum) { margin-left: 0; margin-right: 0; }
   .bleed #lw { height: calc(clamp(280px, 100vh - 460px, 760px) + var(--osc, 0px)) !important; }
   /* Trade facts on one line, so the chart comes first. */
   main:has(#replay-slot) .statgrid { display: grid; grid-template-columns: 1fr 1fr; }

@@ -91,7 +91,11 @@ const IC = {
   end: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 6v12M6.5 6.5L12 12l-5.5 5.5"/></svg>',
   full: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 5h5v5M19 5l-5.5 5.5M10 19H5v-5M5 19l5.5-5.5"/></svg>',
   shrink: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18.5 10.5h-5v-5M13.5 10.5L19 5M5.5 13.5h5v5M10.5 13.5L5 19"/></svg>',
+  tools: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h9M19 8h1M4 16h1M11 16h9"/><circle cx="16" cy="8" r="2.6"/><circle cx="8" cy="16" r="2.6"/></svg>',
 };
+// iPhone has no full-screen API for web pages. iPad has one, but there a finger dragging the chart down leaves full screen,
+// so both keep the page's own layer: added to the home screen, the app has no browser bars anyway.
+export const canHideBrowser = () => !!document.fullscreenEnabled && !('standalone' in navigator && navigator.maxTouchPoints > 0);
 export async function mountReplay(slot, trade, tag, settings, saveSettings, opts = {}) {
   let tf = settings.chartTf || '5';
   const tz = settings.tz || 'ET';
@@ -109,11 +113,13 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
     <div class="rr-panel" id="rr-panel" hidden></div>
     <div class="ctl-bar">
       <div class="ctl-pill">
+        <button class="ctl fs-only" id="fs-tools">${IC.tools}</button>
         <button class="ctl" id="rs" aria-label="Restart replay">${IC.restart}</button>
         <button class="ctl" id="sb" aria-label="Back one bar" title="Back one bar (←)">${IC.back}</button>
         <button class="ctl play" id="pp" aria-label="Play" title="Play or pause (Space)">${IC.play}</button>
         <button class="ctl" id="sf" aria-label="Forward one bar" title="Forward one bar (→)">${IC.fwd}</button>
         <button class="ctl" id="all" aria-label="Show whole day">${IC.end}</button>
+        <button class="ctl fs-only" id="fs-exit" aria-label="Exit full screen" title="Exit full screen (Esc)">${IC.shrink}</button>
       </div>
       <div class="ctl-opts">
         <select id="from" class="pill-sel" aria-label="Replay start"><option value="pm" ${trade.noFills ? 'selected' : ''}>From 4:00</option><option value="open" ${trade.noFills ? '' : 'selected'}>From the open</option></select>
@@ -292,15 +298,31 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
   };
   const vwapPoint = (b) => (b.vwap != null ? { time: b.time, value: b.vwap } : { time: b.time });
 
-  // ---- full screen: the chart and its controls fill the window. iPhone has no full-screen API for web pages,
-  // so this is a fixed layer; computers without a touch screen also hide the browser itself.
-  let fs = false, pageY = 0, free = null;
+  // ---- full screen: a fixed layer over the window, with the chart alone and one floating bar of controls.
+  // The tools button brings back the other controls around the chart. Where it can, the browser itself hides too (canHideBrowser).
+  let fs = false, pageY = 0, free = null, idleT = null;
+  const setBare = (bare) => {
+    slot.classList.toggle('fs-bare', bare);
+    const b = slot.querySelector('#fs-tools');
+    b.classList.toggle('on', !bare);
+    b.title = bare ? 'Show the tools' : 'Chart only';
+    b.setAttribute('aria-label', b.title);
+    wake();
+  };
+  // The floating bar fades when nothing moves, and comes back with the mouse or a touch.
+  const wake = () => {
+    clearTimeout(idleT);
+    slot.classList.remove('fs-idle');
+    if (fs) idleT = setTimeout(() => slot.classList.add('fs-idle'), 2500);
+  };
   const setFs = (on) => {
     if (on === fs) return;
     fs = on;
     if (on) pageY = window.scrollY;
     if (on) slot.closest('.enter')?.classList.remove('enter'); // its finished animation would trap the layer under the tab bar
     slot.classList.toggle('chart-fs', on);
+    setBare(on && !opts.sim); // the simulator needs its order buttons
+    for (const t of ['pointermove', 'pointerdown']) slot[on ? 'addEventListener' : 'removeEventListener'](t, wake, { capture: true });
     const b = slot.querySelector('#fs');
     if (!on) window.scrollTo(0, pageY); // the page got shorter while the chart was out of it
     b.innerHTML = on ? IC.shrink : IC.full;
@@ -311,7 +333,7 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
     if (on) {
       document.addEventListener('keydown', onFsKey);
       document.addEventListener('fullscreenchange', onFsChange);
-      if (!navigator.maxTouchPoints) document.documentElement.requestFullscreen?.().catch(() => {});
+      if (canHideBrowser()) document.documentElement.requestFullscreen().catch(() => {});
     } else {
       document.removeEventListener('keydown', onFsKey);
       document.removeEventListener('fullscreenchange', onFsChange);
@@ -560,6 +582,8 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
     load();
   };
   slot.querySelector('#fs').onclick = () => setFs(!fs);
+  slot.querySelector('#fs-exit').onclick = () => setFs(false);
+  slot.querySelector('#fs-tools').onclick = () => setBare(!slot.classList.contains('fs-bare'));
   slot.querySelector('#pp').onclick = () => (timer ? stop() : play());
   slot.querySelector('#sf').onclick = () => {
     stop();

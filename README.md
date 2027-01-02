@@ -14,7 +14,7 @@ An offline-first trade journal for iPhone and iPad (installable web app).
 - Weekly recap: a shareable image of the week (win rate, R, best pattern, discipline), as an Instagram post or story, with an option to hide dollar amounts.
 - Chart of the trade day with bar replay (1/2/5-min bars from Alpaca's free market data API, cached for offline), plus a link to the ticker on TradingView.
 - Pre-market (amber) and after-hours (blue) are shaded and named on every chart, in light and dark. The "Ext. hours" button hides them.
-- Full-screen chart with the replay (and simulator) controls. On a keyboard, in or out of full screen: Space plays or pauses, the arrows step one bar; Esc exits full screen.
+- Full-screen chart: the chart takes the whole screen, with one floating bar (replay, tools, exit) that fades when idle. The tools button shows the timeframes, indicators and options around the chart; the simulator opens with them. On a computer the browser hides too; on iPhone and iPad, open the app from the home screen to have no browser bars. On a keyboard, in or out of full screen: Space plays or pauses, the arrows step one bar; Esc exits full screen.
 - Charts move like on TradingView: drag in every direction, stretch the price or time axis, zoom with the wheel or a pinch. "Auto" fits the prices again.
 - Data lives on the device (IndexedDB) and works offline. Optional cloud sync between devices through your own free Firebase project: see SYNC-SETUP.md. Backup/restore via a JSON file.
 
