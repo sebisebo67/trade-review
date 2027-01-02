@@ -1,7 +1,7 @@
 // In-app chart of the trade day with bar-by-bar replay.
 // Data: Alpaca Market Data API (free account), cached on the device for offline use.
 import * as I from './indicators.js';
-import { RR_ICON, OPT_KEY, indChips, indicatorPanel, fmtP, placeRR, flipRR, ratioRR, rrPickHtml, rrSumHtml, positionLayer, freeMove } from './tools.js';
+import { RR_ICON, OPT_KEY, indChips, indicatorPanel, fmtP, placeRR, flipRR, ratioRR, rrPickHtml, rrSumHtml, positionLayer, freeMove, sessionZones } from './tools.js';
 import { createChart, CandlestickSeries, HistogramSeries, LineSeries, createSeriesMarkers, LineStyle, CrosshairMode } from '../vendor/lightweight-charts.mjs';
 import * as S from './store.js';
 
@@ -142,7 +142,7 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
     </div>` : ''}`;
   const stat = slot.querySelector('#rstat');
   const box = slot.querySelector('#lw');
-  let chart, candles, vol, vwapS, bgS, markersApi, lines = [], lvlLines = [], data = [], idx = 0, timer = null, startIdx = 0;
+  let chart, candles, vol, vwapS, zones, markersApi, lines = [], lvlLines = [], data = [], idx = 0, timer = null, startIdx = 0;
   let levels = { pmh: null, prevClose: null, open930: 0 };
   // In the simulator each bar is built live from the real 1-minute bars inside it (each minute plays
   // open → high/low → low/high → close), so the candle grows like on a live chart and orders fill at a live price.
@@ -290,8 +290,6 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
     if (opts.onSimEnd) opts.onSimEnd(summary, slot.querySelector('#sim-sum'));
     if (wasFs) requestAnimationFrame(() => slot.querySelector('#sim').scrollIntoView({ block: 'start' }));
   };
-  const extBar = (b) => { const hm = (b.time % 86400) / 60; return hm < 570 || hm >= 960; }; // before 9:30 or from 16:00
-  const bgPoint = (b) => ({ time: b.time, value: 1, color: opt('o-ext') && extBar(b) ? css('--ext-shade') || 'rgba(128,128,128,.12)' : 'rgba(0,0,0,0)' });
   const vwapPoint = (b) => (b.vwap != null ? { time: b.time, value: b.vwap } : { time: b.time });
 
   // ---- full screen: the chart and its controls fill the window. iPhone has no full-screen API for web pages,
@@ -414,16 +412,15 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
     volUp = alpha(css('--pos-fill'), .22); volDn = alpha(css('--neg-fill'), .22);
     if (full) {
       candles.setData(data.slice(0, idx).concat(data[idx] ? [shown(data[idx], idx)] : []));
-      bgS.setData(data.slice(0, idx + 1).map(bgPoint));
       paintIndData(true);
       vol.setData(data.slice(0, idx + 1).map((b) => ({ time: b.time, value: b.v, color: volColor(b) })));
     } else {
       const b = shown(data[idx], idx);
       candles.update(b);
-      bgS.update(bgPoint(b));
       paintIndData(false);
       vol.update({ time: b.time, value: b.v, color: volColor(b) });
     }
+    zones.set(data, idx + 1, opt('o-ext'));
     followView();
     drawMarkers();
     drawRR();
@@ -524,9 +521,8 @@ export async function mountReplay(slot, trade, tag, settings, saveSettings, opts
         handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: fs },
         handleScale: { mouseWheel: true, pinch: true, axisPressedMouseMove: { time: true, price: true }, axisDoubleClickReset: true },
       });
-      bgS = chart.addSeries(HistogramSeries, { priceScaleId: 'bg', lastValueVisible: false, priceLineVisible: false, base: 0 });
-      chart.priceScale('bg').applyOptions({ scaleMargins: { top: 0, bottom: 0 }, visible: false });
       candles = chart.addSeries(CandlestickSeries, { upColor: c.up, downColor: c.down, borderVisible: false, wickUpColor: c.up, wickDownColor: c.down });
+      zones = sessionZones(chart, candles);
       vol = chart.addSeries(HistogramSeries, { priceScaleId: 'vol', priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false });
       chart.priceScale('vol').applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
       markersApi = createSeriesMarkers(candles, []);

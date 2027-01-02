@@ -12,6 +12,59 @@ export const indChips = (settings, panelOpen) => I.migrate(settings).map((ind) =
   chip('o-ext', 'Ext. hours', settings.chExt !== false) + '<span class="ind-sep"></span>' +
   `<button class="ind add" data-i="edit" aria-expanded="${panelOpen}">${GEAR}Indicators</button>`;
 
+// ---- Extended hours: amber behind the pre-market, blue behind the after-hours (TradingView's colours), each with its
+// name and a dashed line at the open and the close. Drawn under the grid and the candles.
+// set(bars, n, on): bars are the chart's own, from its first one; only the first n are on screen (replay).
+export function sessionZones(chart, series) {
+  const KINDS = { pre: ['Pre-market', 'Pre'], post: ['After-hours', 'After'] };
+  let src = null, count = 0, on = false, zones = [], colors = {}, update = () => {};
+  const kindOf = (b) => { const min = (b.time % 86400) / 60; return min < 570 ? 'pre' : min >= 960 ? 'post' : ''; };
+  const split = (bars) => {
+    const out = [];
+    let key = '';
+    bars.forEach((b, i) => {
+      const kind = kindOf(b), k = Math.floor(b.time / 86400) + kind;
+      if (k !== key) { key = k; out.push({ kind, from: i, to: i }); }
+      out[out.length - 1].to = i;
+    });
+    return out;
+  };
+  const draw = (target) => target.useMediaCoordinateSpace(({ context: c, mediaSize: { width, height } }) => {
+    if (!on) return;
+    const ts = chart.timeScale(), half = ts.options().barSpacing / 2;
+    c.font = '600 11px Inter, sans-serif';
+    c.textBaseline = 'top';
+    zones.forEach((z, i) => {
+      if (!z.kind || z.from >= count) return;
+      const x0 = ts.logicalToCoordinate(z.from) - half, x1 = ts.logicalToCoordinate(Math.min(z.to, count - 1)) + half;
+      const a = Math.max(0, x0), b = Math.min(width, x1);
+      if (b <= a) return;
+      const { bg, ink } = colors[z.kind];
+      c.fillStyle = bg;
+      c.fillRect(a, 0, b - a, height);
+      // The open ends the pre-market, the close starts the after-hours.
+      const edge = z.kind === 'pre' ? (zones[i + 1]?.from < count && !zones[i + 1].kind ? x1 : null) : (i && !zones[i - 1].kind ? x0 : null);
+      if (edge != null) {
+        c.save();
+        c.globalAlpha = 0.6; c.strokeStyle = ink; c.setLineDash([4, 4]);
+        c.beginPath(); c.moveTo(Math.round(edge) + 0.5, 0); c.lineTo(Math.round(edge) + 0.5, height); c.stroke();
+        c.restore();
+      }
+      const text = KINDS[z.kind].find((t) => c.measureText(t).width + 12 <= b - a);
+      if (text) { c.fillStyle = ink; c.fillText(text, a + 6, 7); }
+    });
+  });
+  const views = [{ zOrder: () => 'bottom', renderer: () => ({ draw }) }];
+  series.attachPrimitive({ attached: (p) => { update = p.requestUpdate; }, paneViews: () => views });
+  return { set(bars, n, show) {
+    if (bars !== src) { src = bars; zones = split(bars); }
+    count = n; on = show;
+    const st = getComputedStyle(document.documentElement);
+    for (const k of Object.keys(KINDS)) colors[k] = { bg: st.getPropertyValue(`--${k}-bg`).trim(), ink: st.getPropertyValue(`--${k}-ink`).trim() };
+    update();
+  } };
+}
+
 // ---- Indicators panel: lengths, colours, add and remove. onChange runs after each saved change, repaint after any click.
 export function indicatorPanel(panel, settings, { onChange, repaint }) {
   const inds = () => I.migrate(settings);
